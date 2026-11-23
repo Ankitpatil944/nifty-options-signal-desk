@@ -1,7 +1,9 @@
-"""Live signal runner: candles in, sized option suggestions out (Telegram, journal, dashboard).
+"""Live signal runner: candles in, sized option suggestions out, paper traded on live prices.
 
-The runner never places orders. It calls the same strategy, sizing and exit code as the
-backtester, so live results can be compared with backtest expectations like for like.
+The runner never places real orders. Each suggestion becomes a paper position: bought at the live
+Kite option price, marked to market every few seconds, and sold at the live price when a tick
+crosses the index stop or target, or at square-off. It calls the same strategy, sizing and exit
+rules as the backtester, so live results can be compared with backtest expectations like for like.
 """
 
 from __future__ import annotations
@@ -14,19 +16,23 @@ from typing import Any, Literal
 
 import pandas as pd
 
+from tradingbot import paper
 from tradingbot.backtest.fills import check_exit
 from tradingbot.config import Settings
 from tradingbot.data.live import Candle, KiteFeed, ReplayFeed
 from tradingbot.journal import Journal
+from tradingbot.options.mapper import OptionLeg, OptionTrade
 from tradingbot.positions import Position, open_position
 from tradingbot.risk import RiskManager
 from tradingbot.strategies import REGISTRY, Strategy
+from tradingbot.strategies.base import Side, Signal
 from tradingbot.telegram import Telegram, format_close, format_signal
 
 log = logging.getLogger(__name__)
 
 Source = Literal["kite", "replay"]
 HISTORY_BARS = 1500
+MARK_EVERY_S = 2.0
 
 
 class LiveRunner:
@@ -44,11 +50,14 @@ class LiveRunner:
         self.history: dict[str, pd.DataFrame] = {}
         self.last_price: dict[str, dict[str, Any]] = {}
         self.open: dict[int, Position] = {}
+        self.leg_symbols: dict[int, list[str | None]] = {}
+        self.marks: dict[int, paper.Mark] = {}
+        self.curve: list[dict[str, Any]] = []
         self.source: Source | None = None
         self.started_at: datetime | None = None
         self._tasks: list[asyncio.Task[Any]] = []
         self._quotes: Any = None
-        self._close_stale()
+        self._closing: set[int] = set()
 
     # ---- lifecycle -------------------------------------------------------------------------
 
@@ -59,17 +68,19 @@ class LiveRunner:
     async def start(self, source: Source, speed: float = 1.0, replay_days: int = 1) -> None:
         if self.running:
             raise RuntimeError("runner already running")
-        self.risk = RiskManager(self.settings.risk)
         if source == "kite":
             feed: KiteFeed | ReplayFeed = KiteFeed(self.settings, self.symbols)
             from tradingbot.data.kite import KiteOptionQuotes
-            self._quotes = KiteOptionQuotes(self.settings)
+            self._quotes = await asyncio.to_thread(KiteOptionQuotes, self.settings)
         else:
             feed = ReplayFeed(self.settings, self.symbols, replay_days=replay_days, speed=speed)
             self._quotes = None
         self.history = {s: feed.warmup(s).tail(HISTORY_BARS) for s in self.symbols}
         self.source, self.started_at = source, datetime.now()
+        self.open, self.leg_symbols, self.marks, self.curve = {}, {}, {}, []
+        self._restore_account(source)
         self._tasks = [asyncio.create_task(self._run_feed(feed), name="feed"),
+                       asyncio.create_task(self._mark_loop(), name="marks"),
                        asyncio.create_task(self.telegram.poll_commands(self._command), name="telegram")]
         await self.publish({"type": "status", "data": self.status()})
         await self.telegram.send(f"▶️ Signal bot started ({source}). Watching {', '.join(self.symbols)}.")
@@ -82,6 +93,8 @@ class LiveRunner:
                 await t
         self._tasks = []
         await self.publish({"type": "status", "data": self.status()})
+        if self.source == "kite":
+            await self._save_today()
         if self.source:
             await self.telegram.send("⏹ Signal bot stopped.")
 
@@ -97,6 +110,42 @@ class LiveRunner:
         finally:
             await self.publish({"type": "status", "data": self.status(running=False)})
 
+    def _restore_account(self, source: Source) -> None:
+        """Carry the paper account across restarts: today's trades count against today's limits,
+        today's open positions resume, and older ones that can no longer be tracked are closed."""
+        today = date.today().isoformat()
+        self.risk = RiskManager(self.settings.risk)
+        self.risk.history = [self.journal.realised_before(today, source)]
+        self.risk.roll(date.today())
+        for row in self.journal.open_signals():
+            if row["source"] == source and row["created_at"].startswith(today) and row.get("option"):
+                try:
+                    self.open[row["id"]] = self._rebuild(row)
+                    self.leg_symbols[row["id"]] = [leg.get("tradingsymbol") for leg in row["option"]["legs"]]
+                    continue
+                except Exception:
+                    log.exception("could not resume suggestion %s", row["id"])
+            if row["source"] == source or not row["created_at"].startswith(today):
+                self.journal.close(row["id"], "UNTRACKED", row["created_at"], row["entry"], row["entry_value"], 0.0)
+        rows = self.journal.on_day(today, source)
+        self.risk.trades_today = len(rows)
+        self.risk.realised_today = sum(r["pnl"] or 0 for r in rows if r["status"] != "OPEN")
+        self.risk.history.append(self.risk.realised_today)
+        self.risk.open_positions = len(self.open)
+
+    def _rebuild(self, row: dict[str, Any]) -> Position:
+        o = row["option"]
+        legs = [OptionLeg(leg["action"], leg["right"], float(leg["strike"]), date.fromisoformat(leg["expiry"]),
+                          float(leg["premium"]), leg["priced_by"]) for leg in o["legs"]]
+        trade = OptionTrade(o["structure"], o["prefix"], legs, o["iv"], o["entry_value"], o["max_loss_per_unit"],
+                            o["est_value_at_stop"], o["est_value_at_target"], o.get("meta") or {})
+        ts = pd.Timestamp(row["created_at"])
+        sig = Signal(ts, row["symbol"], Side(row["side"]), row["entry"], row["stop"], row["target"],
+                     row["strategy"], row["reason"] or "", row["confidence"] or 0.5)
+        inst = self.settings.instruments[row["symbol"]]
+        return Position(sig, "options", ts, row["entry"], inst.lot_size, trade, row["lots"],
+                        [leg.premium for leg in legs])
+
     # ---- events ----------------------------------------------------------------------------
 
     async def publish(self, event: dict[str, Any]) -> None:
@@ -111,6 +160,7 @@ class LiveRunner:
             "change_pct": round((price / prev_close - 1) * 100, 2) if prev_close else None,
         }
         await self.publish({"type": "tick", "data": self.last_price[symbol]})
+        await self._exit_on_tick(symbol, ts, price)
 
     async def _on_candle(self, candle: Candle) -> None:
         sym = candle.symbol
@@ -121,30 +171,57 @@ class LiveRunner:
         await self._track(candle)
         await self._scan(sym, candle)
 
-    # ---- tracking open suggestions ----------------------------------------------------------
+    # ---- exits -----------------------------------------------------------------------------
+
+    async def _exit_on_tick(self, symbol: str, ts: pd.Timestamp, price: float) -> None:
+        """A live paper position exits on the first tick through its stop or target, at that price."""
+        for sid, pos in list(self.open.items()):
+            sig = pos.signal
+            if sig.symbol != symbol:
+                continue
+            long = sig.side is Side.LONG
+            if (long and price <= sig.stop) or (not long and price >= sig.stop):
+                await self._close(sid, "STOP", price, ts)
+            elif (long and price >= sig.target) or (not long and price <= sig.target):
+                await self._close(sid, "TARGET", price, ts)
+            elif ts.time() >= self.settings.session.square_off:
+                await self._close(sid, "TIME", price, ts)
 
     async def _track(self, candle: Candle) -> None:
-        s = self.settings.session
+        """Candle-level backstop for the same rules (catches anything ticks missed, e.g. in replay)."""
         for sid, pos in list(self.open.items()):
             if pos.signal.symbol != candle.symbol:
                 continue
             hit = check_exit(pos.signal.side, pos.signal.stop, pos.signal.target,
                              candle.open, candle.high, candle.low)
-            if hit is None and candle.start.time() >= s.square_off:
+            if hit is None and candle.start.time() >= self.settings.session.square_off:
                 hit = ("TIME", candle.close)
-            if hit is None:
-                continue
-            reason, spot = hit
-            ts = candle.start
-            exit_value = pos.value_at(spot, ts)
-            cost = pos.costs(self.settings, pos.leg_prices_at(spot, ts))
+            if hit is not None:
+                await self._close(sid, hit[0], hit[1], candle.start)
+
+    async def _close(self, sid: int, reason: str, spot: float, ts: pd.Timestamp) -> None:
+        if sid in self._closing or sid not in self.open:
+            return
+        self._closing.add(sid)
+        try:
+            pos = self.open[sid]
+            prices, priced_by = await self._leg_prices(sid, pos, spot, ts)
+            exit_value = sum(leg.sign * px for leg, px in zip(pos.option.legs, prices, strict=True)) \
+                if pos.option else pos.value_at(spot, ts)
+            cost = pos.costs(self.settings, prices)
             pnl = round((exit_value - pos.entry_value) * pos.qty - cost.total, 2)
-            self.journal.close(sid, reason, ts.isoformat(), round(spot, 2), round(exit_value, 2), pnl)
+            self.journal.close(sid, reason, ts.isoformat(), round(spot, 2), round(exit_value, 2), pnl,
+                               [{"price": round(p, 2), "priced_by": priced_by} for p in prices],
+                               round(cost.total, 2))
             self.risk.on_close(pnl)
-            del self.open[sid]
+            self.open.pop(sid, None)
+            self.marks.pop(sid, None)
             row = self.journal.get(sid) or {}
             await self.publish({"type": "signal_closed", "data": row})
+            await self.publish({"type": "paper", "data": self.paper_snapshot(full=False)})
             await self.telegram.send(format_close(row))
+        finally:
+            self._closing.discard(sid)
 
     # ---- new suggestions -------------------------------------------------------------------
 
@@ -162,36 +239,141 @@ class LiveRunner:
             if signal is None:
                 continue
             ts = candle.start + pd.Timedelta(minutes=self.settings.candle_interval)
-            pos = open_position(signal, ts, signal.entry, self.settings, "options",
-                                quote=self._quote_fn(), expiries=self._expiries(sym))
+            spot = self.last_price.get(sym, {}).get("price") or signal.entry
+            pos = await asyncio.to_thread(open_position, signal, ts, spot, self.settings, "options",
+                                          self._quote_fn(), self._expiries(sym))
             decision = self.risk.evaluate(ts.date(), pos.loss_per_lot_at_stop())
             if not decision.allowed:
                 await self.publish({"type": "skipped", "data": {**signal.to_dict(), "why": decision.reason}})
                 continue
-            pos.lots = decision.lots
+            # A paper account can't buy more than its cash covers, whatever the risk budget allows.
+            pos.lots = 1
+            per_lot = paper.invested(pos)
+            cash = self.paper_snapshot(full=False)["account"]["cash"]
+            affordable = int(cash // per_lot) if per_lot > 0 else decision.lots
+            if affordable < 1:
+                why = f"not enough cash: 1 lot costs ₹{per_lot:,.0f}, ₹{cash:,.0f} available"
+                await self.publish({"type": "skipped", "data": {**signal.to_dict(), "why": why}})
+                continue
+            pos.lots = min(decision.lots, affordable)
             self.risk.on_open()
             await self._emit(strategy, pos)
 
     async def _emit(self, strategy: Strategy, pos: Position) -> None:
         sig, opt = pos.signal, pos.option
         assert opt is not None
+        symbols = [self._quotes.tradingsymbol(opt.prefix, leg.expiry, leg.strike, leg.right) if self._quotes else None
+                   for leg in opt.legs]
+        option = opt.to_dict()
+        for leg, ts_name in zip(option["legs"], symbols, strict=True):
+            leg["tradingsymbol"] = ts_name
         row = {
             "created_at": pos.entry_ts.isoformat(), "source": self.source or "replay",
             "symbol": sig.symbol, "strategy": sig.strategy, "side": str(sig.side),
-            "entry": round(sig.entry, 2), "stop": sig.stop, "target": sig.target, "reason": sig.reason,
+            "entry": round(pos.entry_spot, 2), "stop": sig.stop, "target": sig.target, "reason": sig.reason,
             "confidence": sig.confidence, "contract": opt.describe(), "structure": opt.structure,
             "lots": pos.lots, "qty": pos.qty, "entry_value": round(opt.entry_value, 2),
             "value_at_stop": round(opt.est_value_at_stop, 2), "value_at_target": round(opt.est_value_at_target, 2),
-            "option": opt.to_dict(),
+            "option": option,
         }
         sid = self.journal.add(row)
         self.open[sid] = pos
+        self.leg_symbols[sid] = symbols
         saved = self.journal.get(sid) or row
         await self.publish({"type": "signal", "data": saved})
+        await self.publish({"type": "paper", "data": self.paper_snapshot(full=False)})
         await self.telegram.send(format_signal({
             **row, "strategy_label": strategy.label, "max_loss": opt.max_loss_per_unit,
             "risk_inr": pos.loss_per_lot_at_stop() * pos.lots, "priced_by": opt.legs[0].priced_by,
         }))
+
+    # ---- marking to market -----------------------------------------------------------------
+
+    async def _leg_prices(self, sid: int, pos: Position, spot: float, ts: pd.Timestamp) -> tuple[list[float], str]:
+        """Live option prices for a position's legs, falling back to the model if any quote is missing."""
+        names = self.leg_symbols.get(sid) or []
+        if self._quotes is not None and names and all(names):
+            try:
+                ltp = await asyncio.to_thread(self._quotes.ltp, names)
+                if all(n in ltp for n in names):
+                    return [ltp[n] for n in names], "market"
+            except Exception:
+                log.warning("option quote failed for %s", names)
+        return pos.leg_prices_at(spot, ts), "model"
+
+    async def _mark_loop(self) -> None:
+        while True:
+            await asyncio.sleep(MARK_EVERY_S)
+            try:
+                await self._mark_all()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("marking positions failed")
+
+    async def _mark_all(self) -> None:
+        now = pd.Timestamp.now(tz=self.settings.timezone)
+        ts = now if self.source == "kite" else self._feed_time() or now
+        names = sorted({n for sid in self.open for n in (self.leg_symbols.get(sid) or []) if n})
+        ltp: dict[str, float] = {}
+        if self._quotes is not None and names:
+            with contextlib.suppress(Exception):
+                ltp = await asyncio.to_thread(self._quotes.ltp, names)
+        for sid, pos in list(self.open.items()):
+            spot = self.last_price.get(pos.signal.symbol, {}).get("price") or pos.entry_spot
+            legs = self.leg_symbols.get(sid) or []
+            if legs and all(n in ltp for n in legs if n) and all(legs):
+                prices, priced_by = [ltp[n] for n in legs], "market"
+            else:
+                prices, priced_by = pos.leg_prices_at(spot, ts), "model"
+            value = sum(leg.sign * px for leg, px in zip(pos.option.legs, prices, strict=True)) if pos.option else 0.0
+            self.marks[sid] = paper.Mark(prices, value, spot, priced_by, ts.isoformat())
+        snap = self.paper_snapshot(full=False)
+        self._add_curve_point(ts, snap["account"]["equity"])
+        snap["point"] = self.curve[-1] if self.curve else None
+        await self.publish({"type": "paper", "data": snap})
+
+    def _feed_time(self) -> pd.Timestamp | None:
+        stamps = [pd.Timestamp(p["ts"]) for p in self.last_price.values()]
+        return max(stamps) if stamps else None
+
+    def _add_curve_point(self, ts: pd.Timestamp, equity: float) -> None:
+        minute = ts.floor("min").isoformat()
+        if self.curve and self.curve[-1]["ts"][:10] != minute[:10]:
+            self.curve = []
+        point = {"ts": minute, "equity": round(equity, 2)}
+        if self.curve and self.curve[-1]["ts"] == minute:
+            self.curve[-1] = point
+        else:
+            self.curve.append(point)
+
+    def paper_snapshot(self, full: bool = True) -> dict[str, Any]:
+        source = self.source or "kite"
+        day = (self._feed_time() if self.source == "replay" else None) or pd.Timestamp.now(tz=self.settings.timezone)
+        today = day.date().isoformat()
+        rows = self.journal.on_day(today, source)
+        views = [paper.position_view(sid, pos, self.marks.get(sid), self.leg_symbols.get(sid) or [])
+                 for sid, pos in self.open.items()]
+        out: dict[str, Any] = {
+            "source": source, "day": today, "running": self.running,
+            "account": paper.account(self.settings.risk.capital, self.journal.realised_before(today, source),
+                                     rows, views),
+            "positions": views,
+        }
+        if full:
+            out["orders"] = paper.orders(rows)
+            out["closed"] = [r for r in reversed(rows) if r["status"] != "OPEN"]
+            out["curve"] = self.curve
+        return out
+
+    async def _save_today(self) -> None:
+        from tradingbot.data.kite import save_recent
+
+        try:
+            lines = await asyncio.to_thread(save_recent, self.settings, [*self.symbols, "INDIAVIX"], 1)
+            log.info("saved today's candles: %s", "; ".join(lines))
+        except Exception:
+            log.exception("could not save today's candles (run `tradingbot download --days 1`)")
 
     # ---- helpers ---------------------------------------------------------------------------
 
@@ -223,11 +405,6 @@ class LiveRunner:
         earlier = df[df.index < ts.normalize()]
         return float(earlier["close"].iat[-1]) if len(earlier) else None
 
-    def _close_stale(self) -> None:
-        """Suggestions left OPEN by a previous run can't be tracked any more."""
-        for row in self.journal.open_signals():
-            self.journal.close(row["id"], "UNTRACKED", row["created_at"], row["entry"], row["entry_value"], 0.0)
-
     def status(self, running: bool | None = None) -> dict[str, Any]:
         return {
             "running": self.running if running is None else running,
@@ -252,11 +429,12 @@ class LiveRunner:
             await self.publish({"type": "status", "data": self.status()})
             return "▶️ Resumed."
         if cmd == "/pnl":
-            r = self.risk.snapshot()
-            return f"Today: {r['trades_today']} suggestion(s), est. realised P&L ₹{r['realised_today']:,.0f}"
+            a = self.paper_snapshot(full=False)["account"]
+            return (f"Paper account ₹{a['equity']:,.0f} · today ₹{a['day_pnl']:,.0f} "
+                    f"(realised ₹{a['realised_today']:,.0f}, open ₹{a['unrealised']:,.0f})")
         if cmd == "/open":
             if not self.open:
-                return "No open suggestions."
+                return "No open positions."
             return "\n".join(f"#{sid} {p.signal.symbol} {p.signal.side} · {p.option.describe() if p.option else ''}"
                              for sid, p in self.open.items())
         if cmd == "/status":

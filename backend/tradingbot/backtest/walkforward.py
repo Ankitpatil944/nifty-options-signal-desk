@@ -51,7 +51,8 @@ def _score(m: dict[str, Any], objective: str, min_trades: int) -> float:
     return float("-inf") if value is None else float(value)
 
 
-def run(settings: Settings, frames: dict[str, pd.DataFrame], req: WalkForwardRequest) -> dict[str, Any]:
+def run(settings: Settings, frames: dict[str, pd.DataFrame], req: WalkForwardRequest,
+        vol: dict[str, pd.Series] | None = None) -> dict[str, Any]:
     days = sorted({ts.normalize() for df in frames.values() for ts in df.index})
     combos = grid(req.strategy)
     windows: list[dict[str, Any]] = []
@@ -66,13 +67,13 @@ def run(settings: Settings, frames: dict[str, pd.DataFrame], req: WalkForwardReq
         best_params, best_score, best_metrics = combos[0], float("-inf"), {}
         for params in combos:
             res = engine.run(settings, REGISTRY[req.strategy](**params), train, engine.BacktestRequest(
-                req.symbols, req.strategy, params, req.instrument, req.option_mode))
+                req.symbols, req.strategy, params, req.instrument, req.option_mode), vol)
             score = _score(res.metrics, req.objective, req.min_trades)
             if score > best_score:
                 best_params, best_score, best_metrics = params, score, res.metrics
 
         oos = engine.run(settings, REGISTRY[req.strategy](**best_params), test, engine.BacktestRequest(
-            req.symbols, req.strategy, best_params, req.instrument, req.option_mode))
+            req.symbols, req.strategy, best_params, req.instrument, req.option_mode), vol)
         if not oos.trades.empty:
             oos_trades.append(oos.trades)
         windows.append({

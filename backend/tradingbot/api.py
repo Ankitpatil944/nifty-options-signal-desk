@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from tradingbot.backtest import engine, walkforward
 from tradingbot.config import BACKEND_DIR, Settings, get_settings
-from tradingbot.data.store import CandleStore, resample
+from tradingbot.data.store import CandleStore
 from tradingbot.journal import Journal
 from tradingbot.live.runner import LiveRunner
 from tradingbot.strategies import REGISTRY
@@ -73,7 +73,8 @@ class ResultStore:
                         "strategy": d["request"]["strategy"], "symbols": d["request"]["symbols"],
                         "instrument": d["request"].get("instrument"),
                         "option_mode": d["request"].get("option_mode"),
-                        "net_pnl": m.get("net_pnl"), "sharpe": m.get("sharpe"), "trades": m.get("trades")})
+                        "net_pnl": m.get("net_pnl"), "sharpe": m.get("sharpe"), "trades": m.get("trades"),
+                        "data_source": (d.get("data") or {}).get("source", "synthetic")})
         return out
 
     def get(self, rid: str) -> dict[str, Any]:
@@ -84,15 +85,41 @@ class ResultStore:
 
 
 def load_frames(settings: Settings, symbols: list[str], start: str | None = None,
-                end: str | None = None) -> dict[str, pd.DataFrame]:
+                end: str | None = None) -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
+    """Candles for each symbol from the best stored dataset, and a record of which data was used."""
     store = CandleStore(settings.data_path, settings.timezone)
     unknown = set(symbols) - set(settings.instruments)
     if unknown:
         raise HTTPException(400, f"unknown symbols {sorted(unknown)}")
     try:
-        return {s: resample(store.load(s, 1, start, end), settings.candle_interval) for s in symbols}
+        loaded = {s: store.load_bars(s, settings.candle_interval, start, end) for s in symbols}
     except FileNotFoundError as exc:
         raise HTTPException(409, str(exc)) from exc
+    frames = {s: df for s, (df, _) in loaded.items()}
+    infos = [info for _, info in loaded.values()]
+    sources = sorted({str(i["source"]) for i in infos})
+    data = {"source": sources[0] if len(sources) == 1 else "mixed",
+            "start": min(str(i["start"]) for i in infos), "end": max(str(i["end"]) for i in infos),
+            "days": len({ts.normalize() for df in frames.values() for ts in df.index})}
+    return frames, data
+
+
+def load_vol(settings: Settings, frames: dict[str, pd.DataFrame]) -> dict[str, pd.Series] | None:
+    """Annualised IV per bar for each symbol from India VIX history, or None if we have none."""
+    store = CandleStore(settings.data_path, settings.timezone)
+    try:
+        vix, _ = store.load_bars("INDIAVIX", settings.candle_interval)
+    except FileNotFoundError:
+        return None
+    level = vix["close"] / 100
+    out = {}
+    for sym, df in frames.items():
+        aligned = level.reindex(level.index.union(df.index)).ffill().reindex(df.index)
+        # Only trust same-day VIX; a stale value from a gap in the VIX data is worse than the default.
+        same_day = level.index.normalize()
+        valid_days = df.index.normalize().isin(same_day.unique())
+        out[sym] = aligned.where(valid_days) * settings.instruments[sym].vix_multiplier
+    return out
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -139,29 +166,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def run_backtest(body: BacktestBody) -> dict[str, Any]:
         if body.strategy not in REGISTRY:
             raise HTTPException(400, f"unknown strategy {body.strategy}")
-        frames = load_frames(settings, body.symbols, body.start, body.end)
+        frames, data = load_frames(settings, body.symbols, body.start, body.end)
         req = engine.BacktestRequest(**body.model_dump())
 
+        vol = load_vol(settings, frames)
+
         def work() -> dict[str, Any]:
-            return engine.run(settings, REGISTRY[body.strategy](**body.params), frames, req).to_dict()
+            return engine.run(settings, REGISTRY[body.strategy](**body.params), frames, req, vol).to_dict()
 
         try:
             result = await asyncio.to_thread(work)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        return results.save("backtest", result)
+        return results.save("backtest", {**result, "data": {**data, "vix_pricing": vol is not None}})
 
     @app.post("/api/walkforward")
     async def run_walkforward(body: WalkForwardBody) -> dict[str, Any]:
         if body.strategy not in REGISTRY:
             raise HTTPException(400, f"unknown strategy {body.strategy}")
-        frames = load_frames(settings, body.symbols)
+        frames, data = load_frames(settings, body.symbols)
         req = walkforward.WalkForwardRequest(**body.model_dump())
         try:
-            result = await asyncio.to_thread(walkforward.run, settings, frames, req)
+            result = await asyncio.to_thread(walkforward.run, settings, frames, req, load_vol(settings, frames))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        return results.save("walkforward", result)
+        return results.save("walkforward", {**result, "data": data})
 
     @app.get("/api/results")
     def list_results() -> list[dict[str, Any]]:
@@ -176,7 +205,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if runner.running and symbol in runner.history:
             df = runner.history[symbol]
         else:
-            df = load_frames(settings, [symbol])[symbol]
+            df = load_frames(settings, [symbol])[0][symbol]
         cutoff = sorted(set(df.index.normalize()))[-days:][0] if len(df) else None
         df = df[df.index >= cutoff] if cutoff is not None else df
         return [{"ts": ts.isoformat(), **{k: round(float(v), 2) for k, v in row.items()}}
@@ -193,6 +222,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/live/status")
     def live_status() -> dict[str, Any]:
         return runner.status()
+
+    @app.get("/api/paper")
+    def paper_account() -> dict[str, Any]:
+        """Paper account: balance, open positions marked to market, today's order book and equity curve."""
+        return runner.paper_snapshot(full=True)
 
     @app.post("/api/live/start")
     async def live_start(body: LiveStartBody) -> dict[str, Any]:

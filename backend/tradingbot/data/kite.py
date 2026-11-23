@@ -88,9 +88,12 @@ def date_chunks(start: date, end: date, interval: int) -> list[tuple[date, date]
     return chunks
 
 
+EXTRA_TOKENS = {"INDIAVIX": 264969}  # NSE:INDIA VIX - prices options in backtests
+
+
 def download_history(settings: Settings, symbol: str, start: date, end: date, interval: int = 1) -> pd.DataFrame:
     kite = client(settings)
-    token = settings.instruments[symbol].kite_token
+    token = EXTRA_TOKENS[symbol] if symbol in EXTRA_TOKENS else settings.instruments[symbol].kite_token
     frames = []
     chunks = date_chunks(start, end, interval)
     for i, (a, b) in enumerate(chunks, 1):
@@ -104,6 +107,19 @@ def download_history(settings: Settings, symbol: str, start: date, end: date, in
         raise RuntimeError(f"Kite returned no data for {symbol} between {start} and {end}")
     df = pd.concat(frames).set_index("date")
     return df[["open", "high", "low", "close", "volume"]]
+
+
+def save_recent(settings: Settings, symbols: list[str], days: int) -> list[str]:
+    """Download the last `days` of 1-minute candles and merge them into the store."""
+    from tradingbot.data.store import CandleStore
+
+    store = CandleStore(settings.data_path, settings.timezone)
+    end = date.today()
+    out = []
+    for sym in symbols:
+        df = download_history(settings, sym, end - timedelta(days=days), end, 1)
+        out.append(f"{sym}: {len(df):,} bars to {df.index.max()} merged -> {store.merge(sym, 1, df, 'kite')}")
+    return out
 
 
 class KiteOptionQuotes:

@@ -21,6 +21,8 @@ dependencies = [
 
 [project.optional-dependencies]
 kite = ["kiteconnect>=5.0"]
+yahoo = ["yfinance>=0.2.40"]
+kaggle = ["kagglehub>=0.3"]
 dev = ["pytest>=8", "ruff>=0.4", "mypy>=1.10", "pandas-stubs", "types-PyYAML"]
 
 [project.scripts]

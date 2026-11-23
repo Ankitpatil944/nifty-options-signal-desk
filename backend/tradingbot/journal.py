@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS signals (
 CREATE INDEX IF NOT EXISTS idx_signals_status ON signals(status);
 """
 
+# Columns added after the first release; added in place so existing journals keep working.
+MIGRATIONS = {
+    "exit_legs": "TEXT",      # JSON [{price, priced_by}] per leg at exit (paper fills)
+    "charges": "REAL",        # estimated brokerage + taxes for the round trip
+}
+
 
 class Journal:
     def __init__(self, path: Path) -> None:
@@ -48,6 +54,11 @@ class Journal:
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
+        have = {r["name"] for r in self.conn.execute("PRAGMA table_info(signals)")}
+        for col, kind in MIGRATIONS.items():
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE signals ADD COLUMN {col} {kind}")
+        self.conn.commit()
 
     def add(self, row: dict[str, Any]) -> int:
         row = dict(row)
@@ -60,12 +71,27 @@ class Journal:
         return int(cur.lastrowid or 0)
 
     def close(self, signal_id: int, status: str, exit_at: str, exit_spot: float, exit_value: float,
-              pnl: float) -> None:
+              pnl: float, exit_legs: list[dict[str, Any]] | None = None, charges: float | None = None) -> None:
         self.conn.execute(
-            "UPDATE signals SET status=?, exit_at=?, exit_spot=?, exit_value=?, pnl=? WHERE id=?",
-            (status, exit_at, exit_spot, exit_value, pnl, signal_id),
+            "UPDATE signals SET status=?, exit_at=?, exit_spot=?, exit_value=?, pnl=?, exit_legs=?, charges=? "
+            "WHERE id=?",
+            (status, exit_at, exit_spot, exit_value, pnl, json.dumps(exit_legs) if exit_legs else None,
+             charges, signal_id),
         )
         self.conn.commit()
+
+    def on_day(self, day: str, source: str) -> list[dict[str, Any]]:
+        """Suggestions created on `day` (YYYY-MM-DD) from `source`, oldest first."""
+        rows = self.conn.execute("SELECT * FROM signals WHERE source=? AND created_at LIKE ? ORDER BY id",
+                                 (source, f"{day}%")).fetchall()
+        return [_row(r) for r in rows]
+
+    def realised_before(self, day: str, source: str) -> float:
+        """Net P&L of every paper trade from `source` closed before `day` - the account's carried balance."""
+        row = self.conn.execute(
+            "SELECT COALESCE(SUM(pnl), 0) FROM signals WHERE source=? AND status != 'OPEN' AND created_at < ?",
+            (source, day)).fetchone()
+        return float(row[0])
 
     def get(self, signal_id: int) -> dict[str, Any] | None:
         row = self.conn.execute("SELECT * FROM signals WHERE id=?", (signal_id,)).fetchone()
@@ -104,4 +130,6 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     raw = d.pop("option_json", None)
     d["option"] = json.loads(raw) if raw else None
+    legs = d.get("exit_legs")
+    d["exit_legs"] = json.loads(legs) if legs else None
     return d

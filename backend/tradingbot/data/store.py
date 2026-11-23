@@ -1,7 +1,9 @@
-"""Parquet-backed candle store. One file per symbol and interval: data/candles/NIFTY_1m.parquet."""
+"""Parquet-backed candle store. One file per symbol and interval: data/candles/NIFTY_1m.parquet,
+with a small sidecar (NIFTY_1m.json) recording where the candles came from: kite, yahoo or synthetic."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -21,16 +23,65 @@ class CandleStore:
     def exists(self, symbol: str, interval: int) -> bool:
         return self.path(symbol, interval).exists()
 
-    def save(self, symbol: str, interval: int, df: pd.DataFrame) -> Path:
+    def save(self, symbol: str, interval: int, df: pd.DataFrame, source: str) -> Path:
         df = validate_candles(df, self.tz)
         path = self.path(symbol, interval)
         df.to_parquet(path)
+        path.with_suffix(".json").write_text(json.dumps({"source": source}), encoding="utf-8")
         return path
 
-    def append(self, symbol: str, interval: int, df: pd.DataFrame) -> Path:
-        if self.exists(symbol, interval):
-            df = pd.concat([self.load(symbol, interval), df])
-        return self.save(symbol, interval, df)
+    def merge(self, symbol: str, interval: int, df: pd.DataFrame, source: str) -> Path:
+        """Add candles to an existing dataset (new bars win on overlap) instead of replacing it,
+        so a few days from Kite never wipe years of Kaggle history."""
+        path = self.path(symbol, interval)
+        if not path.exists():
+            return self.save(symbol, interval, df, source)
+        old = pd.read_parquet(path)
+        new = validate_candles(df, self.tz)
+        both = pd.concat([old[~old.index.isin(new.index)], new]).sort_index()
+        sources = "+".join(dict.fromkeys(self.source(symbol, interval).split("+") + [source]))
+        return self.save(symbol, interval, both, sources)
+
+    def source(self, symbol: str, interval: int) -> str:
+        meta = self.path(symbol, interval).with_suffix(".json")
+        return json.loads(meta.read_text(encoding="utf-8"))["source"] if meta.exists() else "unknown"
+
+    def usable(self, symbol: str, interval: int) -> list[int]:
+        """Stored intervals that can build `interval`-minute bars, in priority order. Synthetic data is
+        only used when no real data exists; among real datasets, finer bars come first."""
+        options = [i for i in self.intervals(symbol) if interval % i == 0]
+        real = [i for i in options if self.source(symbol, i) != "synthetic"]
+        chosen = sorted(real) if real else sorted(options)[:1]
+        if not chosen:
+            raise FileNotFoundError(
+                f"No data for {symbol} usable at {interval}m. Run `tradingbot kaggle`, `tradingbot yahoo`, "
+                "`tradingbot download` or `tradingbot synth` first."
+            )
+        return chosen
+
+    def intervals(self, symbol: str) -> list[int]:
+        return sorted(int(p.stem.rsplit("_", 1)[1].rstrip("m")) for p in self.root.glob(f"{symbol}_*m.parquet"))
+
+    def load_bars(self, symbol: str, interval: int, start: str | pd.Timestamp | None = None,
+                  end: str | pd.Timestamp | None = None) -> tuple[pd.DataFrame, dict[str, object]]:
+        """Candles at `interval` minutes, stitched from every real dataset that can produce them
+        (e.g. years of Kaggle 1m history plus recent Yahoo 5m). Where datasets overlap, whole days
+        come from the finer one, so a day is never a mix of two vendors."""
+        parts, sources = [], []
+        covered: set[pd.Timestamp] = set()
+        for base in self.usable(symbol, interval):
+            df = resample(self.load(symbol, base, start, end), interval)
+            days = df.index.normalize()
+            new = ~days.isin(list(covered))
+            if new.any():
+                parts.append(df[new])
+                sources.append(self.source(symbol, base))
+                covered.update(days[new].unique())
+        df = pd.concat(parts).sort_index() if parts else pd.DataFrame(columns=OHLCV)
+        info = {"source": "+".join(dict.fromkeys(sources)) or "none",
+                "start": df.index.min().isoformat() if len(df) else None,
+                "end": df.index.max().isoformat() if len(df) else None}
+        return df, info
 
     def load(
         self,
@@ -61,6 +112,7 @@ class CandleStore:
                     "symbol": symbol,
                     "interval": int(interval.rstrip("m")),
                     "rows": len(df),
+                    "source": self.source(symbol, int(interval.rstrip("m"))),
                     "start": df.index.min().isoformat() if len(df) else None,
                     "end": df.index.max().isoformat() if len(df) else None,
                 }

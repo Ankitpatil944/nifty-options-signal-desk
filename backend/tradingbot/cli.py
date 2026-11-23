@@ -10,8 +10,8 @@ from typing import Annotated
 
 import typer
 
-from tradingbot.config import get_settings
-from tradingbot.data.store import CandleStore, resample
+from tradingbot.config import Settings, get_settings
+from tradingbot.data.store import CandleStore
 
 app = typer.Typer(add_completion=False, no_args_is_help=True, help="NIFTY / BANKNIFTY options signal engine")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -36,7 +36,7 @@ def synth(days: int = 500, symbols: SymbolsOpt = None, seed: int = 7) -> None:
     for sym in _symbols(symbols):
         px, vol = seeds.get(sym, (20000.0, 0.15))
         df = synthetic.generate(sym, start.isoformat(), end.isoformat(), px, vol, seed)
-        typer.echo(f"{sym}: {len(df):,} synthetic bars -> {store.save(sym, 1, df)}")
+        typer.echo(f"{sym}: {len(df):,} synthetic bars -> {store.save(sym, 1, df, 'synthetic')}")
 
 
 @app.command()
@@ -57,15 +57,75 @@ def login() -> None:
 
 @app.command()
 def download(days: int = 365, symbols: SymbolsOpt = None) -> None:
-    """Download 1-minute index history from Kite (chunked + throttled) into the local store."""
+    """Download 1-minute index and India VIX history from Kite and merge it into the local store."""
     from tradingbot.data import kite
 
     settings = get_settings()
+    for line in kite.save_recent(settings, symbols or [*settings.instruments, "INDIAVIX"], days):
+        typer.echo(line)
+
+
+KAGGLE_DATASET = "debashis74017/nifty-50-minute-data"
+KAGGLE_FILES = {"NIFTY": "NIFTY 50_minute.csv", "BANKNIFTY": "NIFTY BANK_minute.csv",
+                "INDIAVIX": "INDIA VIX_minute.csv"}
+
+
+def _import_csv(path: str, symbol: str, source: str, interval: int = 1) -> None:
+    import pandas as pd
+
+    settings = get_settings()
+    df = pd.read_csv(path)
+    ts_col = next(c for c in df.columns if c.lower() in ("date", "datetime", "timestamp", "time"))
+    df = df.rename(columns=str.lower).rename(columns={ts_col.lower(): "ts"})
+    df["ts"] = pd.to_datetime(df["ts"])
+    df = df.set_index("ts")
+    if "volume" not in df:
+        df["volume"] = 0.0
+    # Drop a trailing partial session (datasets are often snapshotted mid-day).
+    last = df.index.normalize().max()
+    if (df.index.normalize() == last).sum() < 300 // interval:
+        df = df[df.index.normalize() < last]
     store = CandleStore(settings.data_path, settings.timezone)
-    end = date.today()
+    days = len(set(df.index.normalize()))
+    out = store.save(symbol, interval, df, source)
+    span = f"{df.index.min().date()} to {df.index.max().date()}"
+    typer.echo(f"{symbol}: {len(df):,} bars, {days:,} days, {span} -> {out}")
+
+
+@app.command(name="import-csv")
+def import_csv(path: str, symbol: str, source: str = "csv", interval: int = 1) -> None:
+    """Import OHLC candles from a CSV (columns: date, open, high, low, close[, volume])."""
+    _import_csv(path, symbol, source, interval)
+
+
+@app.command()
+def kaggle() -> None:
+    """Download ~10 years of NIFTY, BANKNIFTY and India VIX 1-minute candles from a public Kaggle dataset."""
+    import os
+
+    try:
+        import kagglehub
+    except ImportError as exc:
+        raise typer.BadParameter("kagglehub is not installed. Run: pip install -e .[kaggle]") from exc
+    settings = get_settings()
+    cache = settings.data_path / "raw" / "kaggle"
+    os.environ.setdefault("KAGGLEHUB_CACHE", str(cache))
+    folder = kagglehub.dataset_download(KAGGLE_DATASET)
+    for symbol, name in KAGGLE_FILES.items():
+        _import_csv(os.path.join(folder, name), symbol, "kaggle")
+
+
+@app.command()
+def yahoo(interval: int = 5, symbols: SymbolsOpt = None) -> None:
+    """Free real index candles from Yahoo Finance (~60 days of 5m, or 7 days of 1m)."""
+    from tradingbot.data import yahoo as yahoo_data
+
+    settings = get_settings()
+    store = CandleStore(settings.data_path, settings.timezone)
     for sym in _symbols(symbols):
-        df = kite.download_history(settings, sym, end - timedelta(days=days), end, 1)
-        typer.echo(f"{sym}: {len(df):,} bars -> {store.save(sym, 1, df)}")
+        df = yahoo_data.download(sym, interval)
+        days = len(set(df.index.normalize()))
+        typer.echo(f"{sym}: {len(df):,} bars over {days} days -> {store.save(sym, interval, df, 'yahoo')}")
 
 
 @app.command()
@@ -79,18 +139,18 @@ def backtest(
     params: Annotated[str, typer.Option(help='JSON, e.g. \'{"rr": 2.5}\'')] = "{}",
 ) -> None:
     """Run one backtest and print the summary."""
-    from tradingbot.api import ResultStore
+    from tradingbot.api import ResultStore, load_frames, load_vol
     from tradingbot.backtest import engine
     from tradingbot.strategies import build
 
     settings = get_settings()
     syms = _symbols(symbols)
-    store = CandleStore(settings.data_path, settings.timezone)
-    frames = {s: resample(store.load(s, 1, start, end), settings.candle_interval) for s in syms}
+    frames, data = load_frames(settings, syms, start, end)
+    vol = load_vol(settings, frames)
     p = json.loads(params)
     req = engine.BacktestRequest(syms, strategy, p, instrument, mode, start, end)  # type: ignore[arg-type]
-    result = engine.run(settings, build(strategy, **p), frames, req)
-    saved = ResultStore(settings.data_path).save("backtest", result.to_dict())
+    result = engine.run(settings, build(strategy, **p), frames, req, vol)
+    saved = ResultStore(settings.data_path).save("backtest", {**result.to_dict(), "data": data})
     typer.echo(json.dumps({k: v for k, v in result.metrics.items() if not isinstance(v, dict)}, indent=2))
     typer.echo(f"skipped: {result.skipped}\nsaved as {saved['id']}")
 
@@ -99,30 +159,47 @@ def backtest(
 def walkforward_cmd(strategy: str = "orb", symbols: SymbolsOpt = None, train_days: int = 120,
                     test_days: int = 40, instrument: str = "options", mode: str | None = None) -> None:
     """Rolling optimise-then-test validation; prints the out-of-sample summary."""
-    from tradingbot.api import ResultStore
+    from tradingbot.api import ResultStore, load_frames, load_vol
     from tradingbot.backtest import walkforward
 
     settings = get_settings()
     syms = _symbols(symbols)
-    store = CandleStore(settings.data_path, settings.timezone)
-    frames = {s: resample(store.load(s, 1), settings.candle_interval) for s in syms}
+    frames, data = load_frames(settings, syms)
     req = walkforward.WalkForwardRequest(syms, strategy, train_days, test_days, instrument=instrument,  # type: ignore[arg-type]
                                          option_mode=mode)
-    result = walkforward.run(settings, frames, req)
-    saved = ResultStore(settings.data_path).save("walkforward", result)
+    result = walkforward.run(settings, frames, req, load_vol(settings, frames))
+    saved = ResultStore(settings.data_path).save("walkforward", {**result, "data": data})
     for w in result["windows"]:
         typer.echo(f"{w['test'][0]}..{w['test'][1]}  {w['params']}  oos pnl {w['test_metrics']['net_pnl']}")
     oos = {k: v for k, v in result["oos_metrics"].items() if not isinstance(v, dict)}
     typer.echo(json.dumps(oos, indent=2) + f"\nsaved as {saved['id']}")
 
 
+CapitalOpt = Annotated[float | None, typer.Option(help="Override risk.capital (INR) for this run")]
+RiskOpt = Annotated[float | None, typer.Option(help="Override risk.risk_per_trade_pct for this run")]
+
+
+def _with_risk(capital: float | None, risk_pct: float | None) -> Settings:
+    settings = get_settings()
+    if capital is None and risk_pct is None:
+        return settings
+    settings = settings.model_copy(deep=True)
+    if capital is not None:
+        settings.risk.capital = capital
+    if risk_pct is not None:
+        settings.risk.risk_per_trade_pct = risk_pct
+    typer.echo(f"Capital INR {settings.risk.capital:,.0f}, risk {settings.risk.risk_per_trade_pct}% per trade")
+    return settings
+
+
 @app.command()
-def live(source: str = "replay", speed: float = 1.0, replay_days: int = 1) -> None:
+def live(source: str = "replay", speed: float = 1.0, replay_days: int = 1,
+         capital: CapitalOpt = None, risk_pct: RiskOpt = None) -> None:
     """Run the signal bot without the dashboard. Ctrl+C to stop."""
     from tradingbot.journal import Journal
     from tradingbot.live.runner import LiveRunner
 
-    settings = get_settings()
+    settings = _with_risk(capital, risk_pct)
 
     async def main() -> None:
         runner = LiveRunner(settings, Journal(settings.data_path / "journal.db"))
@@ -140,13 +217,14 @@ def live(source: str = "replay", speed: float = 1.0, replay_days: int = 1) -> No
 
 
 @app.command()
-def serve(host: str | None = None, port: int | None = None) -> None:
+def serve(host: str | None = None, port: int | None = None,
+          capital: CapitalOpt = None, risk_pct: RiskOpt = None) -> None:
     """Start the API (and the built dashboard, if frontend/dist exists)."""
     import uvicorn
 
     from tradingbot.api import create_app
 
-    settings = get_settings()
+    settings = _with_risk(capital, risk_pct)
     uvicorn.run(create_app(settings), host=host or settings.api.host, port=port or settings.api.port)
 
 

@@ -13,7 +13,8 @@ class OpeningRangeBreakout(Strategy):
     description = ("Marks the high and low of the first N minutes. The first close outside that range "
                    "signals a trade in the breakout direction, stopped at the opposite side.")
     default_params = {"range_minutes": 15, "rr": 2.0, "stop_buffer_pct": 0.0005, "max_range_pct": 0.008}
-    param_grid = {"range_minutes": [15, 30], "rr": [1.5, 2.0, 2.5], "max_range_pct": [0.006, 0.01]}
+    # Search space for walk-forward. 15-minute ranges and tight targets were weak over 11 years of data.
+    param_grid = {"range_minutes": [30, 45, 60], "rr": [2.0, 3.0, 10.0]}
 
     def prepare(self, df: pd.DataFrame) -> pd.DataFrame:
         out = df.copy()

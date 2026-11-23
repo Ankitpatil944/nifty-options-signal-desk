@@ -80,11 +80,14 @@ def value(trade: OptionTrade, spot: float, ts: pd.Timestamp, iv: float | None = 
 
 def build_trade(signal: Signal, ts: pd.Timestamp, spot: float, inst: InstrumentConfig,
                 opts: OptionsConfig, quote: QuoteFn | None = None,
-                expiries: list[date] | None = None) -> OptionTrade:
+                expiries: list[date] | None = None, iv: float | None = None) -> OptionTrade:
+    """`iv` overrides the configured volatility for model prices (backtests pass India VIX)."""
     step = inst.strike_step
     atm = atm_strike(spot, step)
-    expiry = pick_expiry(ts, inst.expiry, inst.expiry_weekday, opts.min_days_to_expiry, expiries)
+    kind, weekday = inst.expiry_on(ts.date())
+    expiry = pick_expiry(ts, kind, weekday, opts.min_days_to_expiry, expiries)
     t = years_to_expiry(ts, expiry)
+    sigma = iv or inst.iv
 
     if opts.mode == "buy":
         if signal.side is Side.LONG:
@@ -103,16 +106,15 @@ def build_trade(signal: Signal, ts: pd.Timestamp, spot: float, inst: InstrumentC
     legs = []
     for action, right, strike in specs:
         market = quote(inst.option_prefix, expiry, strike, right) if quote else None
-        premium = market if market is not None else pricing.price(spot, strike, t, inst.iv, right)
+        premium = market if market is not None else pricing.price(spot, strike, t, sigma, right)
         legs.append(OptionLeg(action, right, strike, expiry, round(premium, 2),
                               "market" if market is not None else "model"))
 
     # If the market priced the main leg, back out its IV so stop/target estimates are consistent.
-    iv = inst.iv
     if legs[0].priced_by == "market":
-        iv = pricing.implied_vol(legs[0].premium, spot, legs[0].strike, t, legs[0].right) or inst.iv
+        sigma = pricing.implied_vol(legs[0].premium, spot, legs[0].strike, t, legs[0].right) or sigma
 
-    trade = OptionTrade(structure=structure, prefix=inst.option_prefix, legs=legs, iv=iv)
+    trade = OptionTrade(structure=structure, prefix=inst.option_prefix, legs=legs, iv=sigma)
     trade.entry_value = sum(leg.sign * leg.premium for leg in legs)
     if structure.endswith("spread"):
         width_pts = abs(legs[0].strike - legs[1].strike)

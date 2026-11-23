@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from datetime import time
+from datetime import date, time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -35,6 +35,12 @@ class SessionConfig(BaseModel):
         return _parse_time(value)
 
 
+class ExpiryRule(BaseModel):
+    since: date
+    expiry: Literal["weekly", "monthly"]
+    weekday: int = Field(ge=0, le=6)
+
+
 class InstrumentConfig(BaseModel):
     kite_token: int
     kite_symbol: str
@@ -44,7 +50,17 @@ class InstrumentConfig(BaseModel):
     expiry: Literal["weekly", "monthly"]
     expiry_weekday: int = Field(ge=0, le=6)
     iv: float
+    vix_multiplier: float = 1.0      # index IV ~= India VIX x this, when VIX history exists
     slippage_points: float
+    expiry_history: list[ExpiryRule] = Field(default_factory=list)
+
+    def expiry_on(self, day: date) -> tuple[str, int]:
+        """Expiry style in force on `day`: the latest history rule that has started, else the current one."""
+        rule = None
+        for r in sorted(self.expiry_history, key=lambda r: r.since):
+            if r.since <= day:
+                rule = r
+        return (rule.expiry, rule.weekday) if rule else (self.expiry, self.expiry_weekday)
 
 
 class OptionCostConfig(BaseModel):

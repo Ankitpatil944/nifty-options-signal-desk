@@ -68,13 +68,22 @@ def _in_window(t: time, start: time, end: time) -> bool:
 
 
 def run(settings: Settings, strategy: Strategy, frames: dict[str, pd.DataFrame],
-        request: BacktestRequest) -> BacktestResult:
+        request: BacktestRequest, vol: dict[str, pd.Series] | None = None) -> BacktestResult:
+    """`vol` maps symbol -> annualised implied volatility per bar (e.g. from India VIX). Option
+    prices use the value from the previous bar, which is known when the current bar opens."""
     s = settings.session
     risk = RiskManager(settings.risk)
     prepared = {sym: strategy.prepare(df) for sym, df in frames.items()}
     candidate = {sym: strategy.candidates(df).to_numpy() for sym, df in prepared.items()}
     arrays = {sym: (df["open"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy())
               for sym, df in prepared.items()}
+    ivs = {sym: (vol[sym].reindex(df.index).ffill().shift(1).to_numpy() if vol and sym in vol else None)
+           for sym, df in prepared.items()}
+
+    def iv_at(sym: str, i: int) -> float | None:
+        arr = ivs[sym]
+        return None if arr is None or np.isnan(arr[i]) else float(arr[i])
+
     position_of = {sym: {} for sym in prepared}  # row position lookup by timestamp
     for sym, df in prepared.items():
         position_of[sym] = {ts: i for i, ts in enumerate(df.index)}
@@ -88,9 +97,10 @@ def run(settings: Settings, strategy: Strategy, frames: dict[str, pd.DataFrame],
     def skip(reason: str) -> None:
         skipped[reason] = skipped.get(reason, 0) + 1
 
-    def close(sym: str, pos: Position, ts: pd.Timestamp, spot: float, reason: str) -> None:
-        exit_prices = pos.leg_prices_at(spot, ts)
-        exit_value = pos.value_at(spot, ts)
+    def close(sym: str, pos: Position, ts: pd.Timestamp, spot: float, reason: str,
+              iv: float | None = None) -> None:
+        exit_prices = pos.leg_prices_at(spot, ts, iv)
+        exit_value = pos.value_at(spot, ts, iv)
         gross = (exit_value - pos.entry_value) * pos.qty
         cost = pos.costs(settings, exit_prices)
         net = gross - cost.total
@@ -129,7 +139,7 @@ def run(settings: Settings, strategy: Strategy, frames: dict[str, pd.DataFrame],
                     skip("gapped past stop or target")
                 else:
                     pos = open_position(sig, ts, float(o), settings, request.instrument,
-                                        option_mode=request.option_mode)
+                                        option_mode=request.option_mode, iv=iv_at(sym, i))
                     decision = risk.evaluate(ts.date(), pos.loss_per_lot_at_stop())
                     if decision.allowed:
                         pos.lots = decision.lots
@@ -141,11 +151,11 @@ def run(settings: Settings, strategy: Strategy, frames: dict[str, pd.DataFrame],
             pos = open_pos[sym]
             if pos is not None:
                 if t >= s.square_off or ts.normalize() != pos.entry_ts.normalize():
-                    close(sym, pos, ts, float(o), "TIME")
+                    close(sym, pos, ts, float(o), "TIME", iv_at(sym, i))
                 else:
                     hit = check_exit(pos.signal.side, pos.signal.stop, pos.signal.target, o, h, low)
                     if hit:
-                        close(sym, pos, ts, hit[1], hit[0])
+                        close(sym, pos, ts, hit[1], hit[0], iv_at(sym, i))
 
             if (open_pos[sym] is None and candidate[sym][i] and _in_window(t, s.entry_start, s.entry_end)):
                 signal = strategy.check(df, i, sym)
@@ -156,7 +166,7 @@ def run(settings: Settings, strategy: Strategy, frames: dict[str, pd.DataFrame],
     for sym, pos in open_pos.items():
         if pos is not None:
             df = prepared[sym]
-            close(sym, pos, df.index[-1], float(df["close"].iat[-1]), "END")
+            close(sym, pos, df.index[-1], float(df["close"].iat[-1]), "END", iv_at(sym, len(df) - 1))
 
     trade_df = pd.DataFrame(trades)
     days = pd.DatetimeIndex(sorted({ts.normalize() for ts in timeline}))

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -84,7 +85,7 @@ class ReplayFeed:
         self.replay_days = replay_days
         self.speed = speed
         store = CandleStore(settings.data_path, settings.timezone)
-        self.frames = {s: resample(store.load(s, 1), settings.candle_interval) for s in symbols}
+        self.frames = {s: store.load_bars(s, settings.candle_interval)[0] for s in symbols}
         days = sorted(set(self.frames[symbols[0]].index.normalize()))
         self.replay_from = days[-replay_days]
 
@@ -104,6 +105,9 @@ class ReplayFeed:
                                    row["volume"]))
             await asyncio.sleep(self.speed / 2)
         log.info("replay finished")
+
+
+STALE_AFTER_S = 15
 
 
 class KiteFeed:
@@ -156,10 +160,18 @@ class KiteFeed:
         ticker.on_close = lambda _ws, code, reason: log.warning("ticker closed %s %s", code, reason)
         ticker.connect(threaded=True)  # KiteTicker reconnects on its own
 
+        client = self._kite.client(self.settings)
+        last_tick = pd.Timestamp.now(tz=tz)
+        polling = False
+        s = self.settings.session
         try:
             while True:
                 try:
                     symbol, ts, price = await asyncio.wait_for(queue.get(), timeout=1.0)
+                    last_tick = ts
+                    if polling:
+                        log.info("kite ticker is streaming again")
+                        polling = False
                     await on_tick(symbol, ts, price)
                     done = self.builders[symbol].on_tick(ts, price)
                     if done:
@@ -167,6 +179,22 @@ class KiteFeed:
                 except TimeoutError:
                     pass
                 now = pd.Timestamp.now(tz=tz)
+                # Watchdog: if the WebSocket goes quiet in market hours (network blip, PC standby), fall
+                # back to polling prices over REST once a second so open positions keep being tracked.
+                quiet = (now - last_tick).total_seconds()
+                if s.market_open <= now.time() < s.market_close and quiet > STALE_AFTER_S:
+                    if not polling:
+                        log.warning("no ticks for %.0fs - polling prices over REST until the stream recovers", quiet)
+                        polling = True
+                    with contextlib.suppress(Exception):
+                        quotes = await asyncio.to_thread(client.ltp, [str(t) for t in self.tokens])
+                        for key, q in quotes.items():
+                            symbol = self.tokens.get(int(q.get("instrument_token", key)))
+                            if symbol:
+                                await on_tick(symbol, now, float(q["last_price"]))
+                                done = self.builders[symbol].on_tick(now, float(q["last_price"]))
+                                if done:
+                                    await on_candle(done)
                 for builder in self.builders.values():
                     done = builder.flush_if_due(now)
                     if done:

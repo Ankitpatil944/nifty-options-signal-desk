@@ -51,16 +51,18 @@ class Position:
             per_unit = max(per_unit, 0.5 * self.option.max_loss_per_unit)
         return per_unit * self.lot_size
 
-    def leg_prices_at(self, spot: float, ts: pd.Timestamp) -> list[float]:
+    def leg_prices_at(self, spot: float, ts: pd.Timestamp, iv: float | None = None) -> list[float]:
         if self.option is None:
             return [spot]
-        return [pricing.price(spot, leg.strike, years_to_expiry(ts, leg.expiry), self.option.iv, leg.right)
+        sigma = iv or self.option.iv
+        return [pricing.price(spot, leg.strike, years_to_expiry(ts, leg.expiry), sigma, leg.right)
                 for leg in self.option.legs]
 
-    def value_at(self, spot: float, ts: pd.Timestamp) -> float:
+    def value_at(self, spot: float, ts: pd.Timestamp, iv: float | None = None) -> float:
+        """Position value per unit; `iv` reprices at the volatility of that moment (vega effect)."""
         if self.option is None:
             return self.signal.side.sign * spot
-        return mapper.value(self.option, spot, ts)
+        return mapper.value(self.option, spot, ts, iv)
 
     def costs(self, settings: Settings, exit_prices: list[float]) -> CostBreakdown:
         cfg = settings.costs
@@ -82,13 +84,14 @@ class Position:
 
 def open_position(signal: Signal, ts: pd.Timestamp, spot: float, settings: Settings,
                   instrument: InstrumentKind, quote: mapper.QuoteFn | None = None,
-                  expiries: list | None = None, option_mode: str | None = None) -> Position:
+                  expiries: list | None = None, option_mode: str | None = None,
+                  iv: float | None = None) -> Position:
     inst = settings.instruments[signal.symbol]
     pos = Position(signal=signal, instrument=instrument, entry_ts=ts, entry_spot=spot, lot_size=inst.lot_size)
     if instrument == "options":
         opts = settings.options if option_mode is None else settings.options.model_copy(
             update={"mode": option_mode})
-        pos.option = mapper.build_trade(signal, ts, spot, inst, opts, quote, expiries)
+        pos.option = mapper.build_trade(signal, ts, spot, inst, opts, quote, expiries, iv)
         pos.leg_entry_prices = [leg.premium for leg in pos.option.legs]
     else:
         pos.leg_entry_prices = [spot]

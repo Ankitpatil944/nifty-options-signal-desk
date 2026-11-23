@@ -11,8 +11,10 @@ session:
   market_close: "15:30"
   # Signals are only generated inside this window.
   entry_start: "09:20"
-  entry_end: "12:00"
-  # Anything still open is closed at this time (backtest and journal tracking).
+  entry_end: "13:00"
+  # Anything still open is closed at this time (backtest and journal tracking). Over 11 years of
+  # 5m data (2015-2026), holding ORB trades to 15:10 beat 14:00 by a wide margin (PF 1.17 vs 1.07)
+  # and was profitable in both halves; 60 days of data had suggested 14:00, a short-sample artefact.
   square_off: "15:10"
 
 instruments:
@@ -24,8 +26,14 @@ instruments:
     strike_step: 50
     expiry: weekly              # weekly | monthly
     expiry_weekday: 1           # 0=Mon ... 1=Tue
-    iv: 0.13                    # annualised IV used when no live option quote is available
+    iv: 0.13                    # annualised IV used when neither a live quote nor India VIX is available
+    vix_multiplier: 1.0         # backtests price NIFTY options at India VIX x this
     slippage_points: 1.0
+    # Past expiry rules, so old backtests price time value correctly (approximate dates).
+    expiry_history:
+      - {since: 2000-01-01, expiry: monthly, weekday: 3}   # monthly, last Thursday
+      - {since: 2019-02-11, expiry: weekly, weekday: 3}    # weekly Thursday
+      - {since: 2025-09-01, expiry: weekly, weekday: 1}    # weekly Tuesday
   BANKNIFTY:
     kite_token: 260105          # NSE:NIFTY BANK
     kite_symbol: "NSE:NIFTY BANK"
@@ -35,7 +43,14 @@ instruments:
     expiry: monthly
     expiry_weekday: 1
     iv: 0.15
+    vix_multiplier: 1.15        # BANKNIFTY options usually trade at a premium to VIX
     slippage_points: 3.0
+    expiry_history:
+      - {since: 2000-01-01, expiry: monthly, weekday: 3}
+      - {since: 2016-05-27, expiry: weekly, weekday: 3}    # weekly Thursday
+      - {since: 2023-09-04, expiry: weekly, weekday: 2}    # weekly Wednesday
+      - {since: 2024-11-20, expiry: monthly, weekday: 3}   # weekly discontinued
+      - {since: 2025-09-01, expiry: monthly, weekday: 1}   # monthly, last Tuesday
 
 candle_interval: 5              # minutes
 
@@ -73,14 +88,17 @@ options:
   min_days_to_expiry: 0.5       # roll to the next expiry when closer than this
 
 strategies:
+  # Evidence from 11 years of real 5m data (Kaggle 2015-2026 + Yahoo), option prices from India VIX:
+  # only ORB holds up. Walk-forward (43 blind quarters) favoured 45-60 min ranges with wide targets;
+  # 45 / 3.0 sits in the middle of that plateau. EMA trend and VWAP reversion lost every year.
   orb:
     enabled: true
-    params: {range_minutes: 15, rr: 2.0, stop_buffer_pct: 0.0005, max_range_pct: 0.008}
+    params: {range_minutes: 45, rr: 3.0, stop_buffer_pct: 0.0005, max_range_pct: 0.008}
   ema_trend:
-    enabled: true
+    enabled: false
     params: {fast: 9, slow: 21, atr_period: 14, atr_stop: 1.5, rr: 2.0}
   vwap_reversion:
-    enabled: true
+    enabled: false
     params: {band_atr: 2.0, atr_period: 14, rsi_period: 14, rsi_low: 25, rsi_high: 75, atr_stop: 1.0}
 
 telegram:
