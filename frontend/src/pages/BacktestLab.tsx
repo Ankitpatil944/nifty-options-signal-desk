@@ -3,7 +3,7 @@ import { FlaskConical, Play } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, day, inr, num, strategyLabel, time } from "../api";
 import { DrawdownChart, EquityChart } from "../components/Charts";
-import { LoadingLine, Panel, Segmented, Stat, tone } from "../components/ui";
+import { DataTag, LoadingLine, Panel, Segmented, Stat, tone } from "../components/ui";
 import type { BacktestResult, Meta, ResultSummary } from "../types";
 
 const PARAM_LABELS: Record<string, string> = {
@@ -188,6 +188,7 @@ export function BacktestLab({ meta }: { meta: Meta }) {
                       {h.symbols.join(" + ")}, {h.instrument === "futures" ? "futures" : h.option_mode === "sell" ? "spreads" : "options"}
                     </small>
                     <small>{h.trades ?? 0} trades</small>
+                    <small><DataTag source={h.data_source} /></small>
                   </button>
                 ))}
               </div>
@@ -237,7 +238,9 @@ function Results({ result, capital }: { result: BacktestResult; capital: number 
     <div>
       <div className="headline">
         <span className={`big ${tone(m.net_pnl)}`}>{inr(m.net_pnl, { sign: true })}</span>
+        <DataTag source={result.data?.source} />
         <span className="muted">
+          {result.data ? `${result.data.days} trading days${result.data.interval === 60 ? " of hourly bars" : ""}, ${day(result.data.start)} ${new Date(result.data.start).getFullYear()} to ${day(result.data.end)} ${new Date(result.data.end).getFullYear()}. ` : ""}
           {num(m.return_pct)}% on {inr(capital)} over {m.trades} trades. {strategyLabel(req.strategy)} on {req.symbols.join(" and ")},{" "}
           {req.instrument === "futures" ? "as futures" : req.option_mode === "sell" ? "as credit spreads" : "buying options"}.
         </span>

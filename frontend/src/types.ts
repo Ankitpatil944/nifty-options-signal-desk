@@ -10,6 +10,7 @@ export interface StrategyMeta {
 }
 
 export interface Dataset {
+  source: string;
   symbol: string;
   interval: number;
   rows: number;
@@ -168,7 +169,16 @@ export interface BacktestRequest {
   end: string | null;
 }
 
+export interface DataInfo {
+  source: string;
+  start: string;
+  end: string;
+  days: number;
+  interval?: number;
+}
+
 export interface BacktestResult {
+  data?: DataInfo;
   id: string;
   kind: "backtest";
   created_at: string;
@@ -189,6 +199,7 @@ export interface WalkWindow {
 }
 
 export interface WalkForwardResult {
+  data?: DataInfo;
   id: string;
   kind: "walkforward";
   created_at: string;
@@ -210,6 +221,7 @@ export interface ResultSummary {
   net_pnl: number | null;
   sharpe: number | null;
   trades: number | null;
+  data_source: string;
 }
 
 export interface JournalStats {
@@ -227,4 +239,91 @@ export type LiveEvent =
   | { type: "signal"; data: SignalRow }
   | { type: "signal_closed"; data: SignalRow }
   | { type: "skipped"; data: { symbol: string; side: Side; strategy: string; why: string } }
+  | { type: "paper"; data: PaperSnapshot }
   | { type: "error"; data: { message: string } };
+
+export interface PaperAccount {
+  capital: number;
+  start_of_day: number;
+  equity: number;
+  cash: number;
+  invested: number;
+  realised_today: number;
+  unrealised: number;
+  day_pnl: number;
+  day_pnl_pct: number | null;
+  total_pnl: number;
+  charges_today: number;
+  trades_today: number;
+  closed_today: number;
+  wins_today: number;
+  open_positions: number;
+}
+
+export interface PaperLeg {
+  tradingsymbol: string | null;
+  label: string;
+  action: "BUY" | "SELL";
+  right: "CE" | "PE";
+  strike: number;
+  expiry: string;
+  avg: number;
+  ltp: number;
+}
+
+export interface PaperPosition {
+  id: number;
+  symbol: string;
+  side: Side;
+  strategy: string;
+  reason: string;
+  contract: string;
+  structure: string;
+  legs: PaperLeg[];
+  lots: number;
+  lot_size: number;
+  qty: number;
+  avg: number;
+  ltp: number;
+  pnl: number;
+  pnl_pct: number | null;
+  invested: number;
+  opened_at: string;
+  entry_spot: number;
+  spot: number;
+  stop: number;
+  target: number;
+  progress: number | null;
+  entry_progress: number | null;
+  priced_by: "market" | "model";
+  marked_at: string | null;
+}
+
+export interface PaperOrder {
+  id: string;
+  signal_id: number;
+  ts: string;
+  instrument: string;
+  action: "BUY" | "SELL";
+  qty: number;
+  price: number | null;
+  kind: "ENTRY" | "TARGET" | "STOP" | "TIME" | "UNTRACKED";
+  priced_by: "market" | "model" | null;
+}
+
+export interface EquityTick {
+  ts: string;
+  equity: number;
+}
+
+export interface PaperSnapshot {
+  source: string;
+  day: string;
+  running: boolean;
+  account: PaperAccount;
+  positions: PaperPosition[];
+  orders?: PaperOrder[];
+  closed?: SignalRow[];
+  curve?: EquityTick[];
+  point?: EquityTick | null;
+}

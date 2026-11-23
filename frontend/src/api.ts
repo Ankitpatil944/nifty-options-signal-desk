@@ -5,6 +5,7 @@ import type {
   JournalStats,
   LiveStatus,
   Meta,
+  PaperSnapshot,
   ResultSummary,
   SignalRow,
   WalkForwardResult,
@@ -42,6 +43,7 @@ export const api = {
   candles: (symbol: string, days = 1) => call<Candle[]>(`/api/candles/${symbol}?days=${days}`),
   signals: (limit = 200) => call<SignalRow[]>(`/api/signals?limit=${limit}`),
   journalStats: () => call<JournalStats>("/api/journal/stats"),
+  paper: () => call<PaperSnapshot>("/api/paper"),
   backtest: (req: Omit<BacktestRequest, "start" | "end"> & { start?: string; end?: string }) =>
     post<BacktestResult>("/api/backtests", req),
   walkforward: (req: {

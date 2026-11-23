@@ -1,18 +1,20 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { Activity, BookOpen, FlaskConical, Route } from "lucide-react";
+import { Activity, BookOpen, Briefcase, FlaskConical, Route } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { BacktestLab } from "./pages/BacktestLab";
 import { Journal } from "./pages/Journal";
 import { LiveDesk } from "./pages/LiveDesk";
+import { PaperDesk } from "./pages/PaperDesk";
 import { WalkForward } from "./pages/WalkForward";
 import type { Meta } from "./types";
 import { useLive } from "./useLive";
 
-type Page = "live" | "lab" | "walk" | "journal";
+type Page = "paper" | "live" | "lab" | "walk" | "journal";
 
 const NAV: { id: Page; label: string; icon: typeof Activity }[] = [
-  { id: "live", label: "Live desk", icon: Activity },
+  { id: "paper", label: "Paper trading", icon: Briefcase },
+  { id: "live", label: "Signals", icon: Activity },
   { id: "lab", label: "Backtest lab", icon: FlaskConical },
   { id: "walk", label: "Walk-forward", icon: Route },
   { id: "journal", label: "Journal", icon: BookOpen },
@@ -20,7 +22,7 @@ const NAV: { id: Page; label: string; icon: typeof Activity }[] = [
 
 function initialPage(): Page {
   const hash = location.hash.slice(1) as Page;
-  return NAV.some((n) => n.id === hash) ? hash : "live";
+  return NAV.some((n) => n.id === hash) ? hash : "paper";
 }
 
 export function App() {
@@ -73,7 +75,7 @@ export function App() {
             <span className={`dot ${live.status?.running ? (live.status.risk.paused ? "warn" : "on") : ""}`} />
             {live.status?.running ? (live.status.risk.paused ? "Bot paused" : "Bot running") : "Bot stopped"}
           </div>
-          <span>Suggestions only. Orders are placed by you.</span>
+          <span>Paper trades on live prices. No real orders are sent.</span>
         </div>
       </aside>
 
@@ -89,11 +91,12 @@ export function App() {
           <AnimatePresence mode="wait">
             <motion.div
               key={page}
-              initial={{ opacity: 0, y: 6 }}
+              initial={{ opacity: 0.4, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
+              exit={{ opacity: 0.4 }}
               transition={{ duration: 0.18, ease: "easeOut" }}
             >
+              {page === "paper" && <PaperDesk meta={meta} live={live} />}
               {page === "live" && <LiveDesk meta={meta} live={live} />}
               {page === "lab" && <BacktestLab meta={meta} />}
               {page === "walk" && <WalkForward meta={meta} />}

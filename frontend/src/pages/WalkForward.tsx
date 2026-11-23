@@ -3,7 +3,7 @@ import { Play, Route } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, day, inr, num, strategyLabel } from "../api";
 import { EquityChart } from "../components/Charts";
-import { LoadingLine, Panel, Segmented, Stat, tone } from "../components/ui";
+import { DataTag, LoadingLine, Panel, Segmented, Stat, tone } from "../components/ui";
 import type { Meta, ResultSummary, WalkForwardResult } from "../types";
 import { paramLabel } from "./BacktestLab";
 
@@ -119,6 +119,7 @@ export function WalkForward({ meta }: { meta: Meta }) {
                     <strong className={tone(h.net_pnl)}>{inr(h.net_pnl, { sign: true })}</strong>
                     <small>{new Date(h.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</small>
                     <small>Sharpe {num(h.sharpe)}</small>
+                    <small><DataTag source={h.data_source} /></small>
                   </button>
                 ))}
               </div>
@@ -154,6 +155,7 @@ function WalkResult({ result, capital }: { result: WalkForwardResult; capital: n
     <div>
       <div className="headline">
         <span className={`big ${tone(m.net_pnl)}`}>{inr(m.net_pnl, { sign: true })}</span>
+        <DataTag source={result.data?.source} />
         <span className="muted">
           out of sample, {strategyLabel(result.request.strategy)}. {profitable} of {all.length} test windows made money.
         </span>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import type { Candle, LiveEvent, LiveStatus, Price, SignalRow } from "./types";
+import type { Candle, LiveEvent, LiveStatus, PaperSnapshot, Price, SignalRow } from "./types";
 
 export interface Notice {
   id: number;
@@ -17,6 +17,8 @@ export interface LiveState {
   notices: Notice[];
   refreshCandles: () => void;
   freshIds: Set<number>;
+  paper: PaperSnapshot | null;
+  refreshPaper: () => void;
 }
 
 const MAX_CANDLES = 400;
@@ -31,6 +33,24 @@ export function useLive(symbols: string[]): LiveState {
   const noticeId = useRef(0);
   // Signals that arrived over the socket this session (they animate in; loaded history doesn't).
   const freshIds = useRef(new Set<number>());
+  // Ticks can arrive many times a second; buffer them and repaint prices at a steady rate.
+  const pendingTicks = useRef<Record<string, Price>>({});
+  const [paper, setPaper] = useState<PaperSnapshot | null>(null);
+
+  const refreshPaper = useCallback(() => {
+    api.paper().then(setPaper).catch(() => undefined);
+  }, []);
+  useEffect(refreshPaper, [refreshPaper]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const batch = pendingTicks.current;
+      if (Object.keys(batch).length === 0) return;
+      pendingTicks.current = {};
+      setPrices((p) => ({ ...p, ...batch }));
+    }, 250);
+    return () => window.clearInterval(id);
+  }, []);
 
   const notify = useCallback((tone: Notice["tone"], text: string) => {
     const id = ++noticeId.current;
@@ -74,10 +94,11 @@ export function useLive(symbols: string[]): LiveState {
         switch (event.type) {
           case "status":
             setStatus(event.data);
+            if (!event.data.running) refreshPaper();
             if (Object.keys(event.data.prices).length) setPrices(event.data.prices);
             break;
           case "tick":
-            setPrices((p) => ({ ...p, [event.data.symbol]: event.data }));
+            pendingTicks.current[event.data.symbol] = event.data;
             break;
           case "candle": {
             const { symbol, ...c } = event.data;
@@ -91,10 +112,25 @@ export function useLive(symbols: string[]): LiveState {
           case "signal":
             freshIds.current.add(event.data.id);
             setSignals((s) => [event.data, ...s]);
+            refreshPaper();
             break;
           case "signal_closed":
             setSignals((s) => s.map((row) => (row.id === event.data.id ? event.data : row)));
+            refreshPaper();
             break;
+          case "paper": {
+            // Live marks: keep the order book and closed trades from the last full fetch.
+            const { point, ...snap } = event.data;
+            setPaper((prev) => {
+              let curve = prev?.curve ?? [];
+              if (point) {
+                if (curve.length && curve[curve.length - 1].ts.slice(0, 10) !== point.ts.slice(0, 10)) curve = [];
+                curve = curve.length && curve[curve.length - 1].ts === point.ts ? [...curve.slice(0, -1), point] : [...curve, point];
+              }
+              return { ...prev, ...snap, curve };
+            });
+            break;
+          }
           case "skipped":
             notify("info", `${event.data.symbol} ${event.data.side.toLowerCase()} skipped: ${event.data.why}`);
             break;
@@ -111,7 +147,7 @@ export function useLive(symbols: string[]): LiveState {
       window.clearTimeout(timer);
       ws?.close();
     };
-  }, [notify]);
+  }, [notify, refreshPaper]);
 
-  return { connected, status, prices, candles, signals, notices, refreshCandles, freshIds: freshIds.current };
+  return { connected, status, prices, candles, signals, notices, refreshCandles, freshIds: freshIds.current, paper, refreshPaper };
 }

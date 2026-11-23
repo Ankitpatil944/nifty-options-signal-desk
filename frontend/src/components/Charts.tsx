@@ -60,7 +60,7 @@ export function EquityChart({ data, capital }: { data: EquityPoint[]; capital: n
         </defs>
         <CartesianGrid stroke="#1e263a" vertical={false} />
         <XAxis dataKey="date" {...AXIS} tickFormatter={day} minTickGap={48} />
-        <YAxis {...AXIS} width={72} domain={["auto", "auto"]} tickFormatter={(v) => `₹${(v / 100000).toFixed(1)}L`} />
+        <YAxis {...AXIS} width={72} domain={["auto", "auto"]} tickFormatter={(v) => `₹${(v / 100000).toFixed(2)}L`} />
         <ReferenceLine y={capital} stroke="#5b6580" strokeDasharray="4 4" />
         <Tooltip
           cursor={{ stroke: "#5b6580", strokeDasharray: "3 3" }}
@@ -87,7 +87,7 @@ export function DrawdownChart({ data }: { data: EquityPoint[] }) {
       <LineChart data={dd} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
         <CartesianGrid stroke="#1e263a" vertical={false} />
         <XAxis dataKey="date" {...AXIS} tickFormatter={day} minTickGap={48} />
-        <YAxis {...AXIS} width={48} tickFormatter={(v) => `${v.toFixed(0)}%`} />
+        <YAxis {...AXIS} width={48} tickFormatter={(v) => `${v.toFixed(1)}%`} />
         <Tooltip
           content={({ active, payload }) =>
             active && payload?.length ? (

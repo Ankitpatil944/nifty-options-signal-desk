@@ -53,7 +53,7 @@ export function LiveDesk({ meta, live }: { meta: Meta; live: LiveState }) {
           <p>
             {running
               ? `Watching ${status?.symbols.join(" and ")} on ${status?.source === "kite" ? "the Kite feed" : "replayed history"}. Suggestions go to Telegram as they appear.`
-              : "Start the bot to stream index prices and get option suggestions between 09:20 and 12:00."}
+              : `Start the bot to stream index prices and get option suggestions between ${meta.session.entry_start} and ${meta.session.entry_end}.`}
           </p>
         </div>
         <div className="controls">

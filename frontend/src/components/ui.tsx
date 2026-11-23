@@ -66,6 +66,23 @@ export function LoadingLine({ active }: { active: boolean }) {
   );
 }
 
+const VENDOR: Record<string, string> = { yahoo: "Yahoo", kite: "Kite", kaggle: "Kaggle", csv: "CSV" };
+
+/** Says which candles a result came from, so synthetic runs are never mistaken for real ones.
+ *  Sources can be stitched, e.g. "kaggle+yahoo". */
+export function DataTag({ source, detail }: { source?: string; detail?: string }) {
+  const parts = (source ?? "synthetic").split("+");
+  const real = parts.every((p) => p in VENDOR);
+  const label = real
+    ? `Real data (${parts.map((p) => VENDOR[p]).join(" + ")})`
+    : parts.includes("synthetic") ? "Synthetic data" : "Unknown data";
+  return (
+    <span className={`tag ${real ? "long" : "gold"}`} title={detail}>
+      {label}
+    </span>
+  );
+}
+
 export function tone(v: number | null | undefined): "pos" | "neg" | undefined {
   if (v === null || v === undefined || v === 0) return undefined;
   return v > 0 ? "pos" : "neg";
