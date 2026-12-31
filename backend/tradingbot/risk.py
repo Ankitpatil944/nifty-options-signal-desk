@@ -62,9 +62,11 @@ class RiskManager:
             return Decision(False, reason="max trades for the day")
         if self.open_positions >= self.cfg.max_open_positions:
             return Decision(False, reason="max open positions")
-        lots = self.size(loss_per_lot)
+        cautious = loss_per_lot * self.cfg.stop_loss_margin
+        lots = self.size(cautious)
         if lots < 1:
-            return Decision(False, reason="one lot risks more than the per-trade budget")
+            return Decision(False, reason=f"one lot could lose about ₹{cautious:,.0f} at the stop, "
+                                          f"over the ₹{self.risk_budget:,.0f} per-trade budget")
         return Decision(True, lots=lots)
 
     def on_open(self) -> None:

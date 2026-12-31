@@ -62,3 +62,17 @@ def test_levels_are_json_safe_with_numpy_prices() -> None:
     pos.best = np.float64(25190.0)
     stats = {"symbols": {"NIFTY": {"mfe": [0.1, 0.6, 1.2]}}}
     json.dumps(for_position(pos, np.float64(25180.0), np.float64(170.0), ts, stats))
+
+
+def test_sizing_applies_stop_loss_margin() -> None:
+    from datetime import date
+
+    from tradingbot.config import RiskConfig
+    from tradingbot.risk import RiskManager
+
+    cfg = RiskConfig(capital=60000, risk_per_trade_pct=10, max_daily_loss_pct=50, max_trades_per_day=4,
+                     max_open_positions=2, max_lots=10, stop_loss_margin=1.3)
+    rm = RiskManager(cfg)
+    # Budget 6,000. A lot estimated at 5,000 would fit raw, but 5,000 x 1.3 = 6,500 does not.
+    assert not rm.evaluate(date(2026, 12, 31), 5000).allowed
+    assert rm.evaluate(date(2026, 12, 31), 2000).lots == 2   # 6,000 / 2,600

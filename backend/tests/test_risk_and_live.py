@@ -17,7 +17,7 @@ def test_sizing_and_limits(settings) -> None:
     rm = RiskManager(settings.risk.model_copy(update={"capital": 100_000, "risk_per_trade_pct": 1,
                                                       "max_trades_per_day": 2, "max_lots": 5}))
     d = date(2025, 3, 3)
-    assert rm.evaluate(d, 300).lots == 3                     # 1000 / 300
+    assert rm.evaluate(d, 300).lots == 2                     # 1000 / (300 x 1.3 margin)
     assert rm.evaluate(d, 50).lots == 5                      # capped by max_lots
     assert not rm.evaluate(d, 2000).allowed                  # one lot too risky
     _trade(rm, -1000)

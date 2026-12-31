@@ -92,6 +92,9 @@ class RiskConfig(BaseModel):
     max_open_positions: int
     max_lots: int
     max_drawdown_pct: float | None = None   # stop new trades once the account is down this much
+    # Size as if a stop costs this multiple of the model's estimate. Real option prices can fall
+    # further than modelled (IV drop, theta): on 31 Dec 2026 a BANKNIFTY stop cost 1.21x the estimate.
+    stop_loss_margin: float = 1.3
 
 
 class ExitConfig(BaseModel):
