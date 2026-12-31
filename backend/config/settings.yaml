@@ -128,3 +128,15 @@ telegram:
 api:
   host: 127.0.0.1
   port: 8000
+
+# News agent: reads ET Markets, ET Stocks, Livemint and Google News every 2 minutes, judges each
+# headline's impact on the indices (Claude if credentials exist, else keywords) and records it in
+# data/news.db. The brake (pause new entries after a fresh high-impact headline) starts OFF: the
+# event-day backtest showed big overnight news (Fed, elections) made ORB *more* profitable, so a
+# blanket pause can hurt. Turn it on from the dashboard; judge it on the recorded headlines.
+news:
+  enabled: true
+  poll_s: 120
+  brake: false
+  brake_minutes: 30
+  use_claude: true

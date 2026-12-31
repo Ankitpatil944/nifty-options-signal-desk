@@ -48,6 +48,34 @@ export interface RiskSnapshot {
   equity: number;
 }
 
+export interface NewsItem {
+  id: string;
+  source: string;
+  title: string;
+  url: string;
+  published: string;
+  seen: string;
+  relevant: boolean;
+  impact: "low" | "medium" | "high";
+  direction: "bullish" | "bearish" | "neutral";
+  index: string;
+  reason: string;
+  by: string;
+}
+
+export interface NewsStatus {
+  reader: "claude" | "keywords";
+  model: string | null;
+  claude_error: string | null;
+  brake: boolean;
+  brake_minutes: number;
+  braking: string | null;
+  brake_until: string | null;
+  last_poll: string | null;
+  feed_errors: Record<string, string>;
+  feeds: string[];
+}
+
 export interface LiveStatus {
   running: boolean;
   source: "kite" | "replay" | null;

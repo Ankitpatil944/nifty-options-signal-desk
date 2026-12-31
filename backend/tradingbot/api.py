@@ -131,8 +131,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):  # type: ignore[no-untyped-def]
         loading = asyncio.create_task(runner.load_levels())
+        news = asyncio.create_task(runner.news.run(runner.on_news)) if runner.news else None
         yield
         loading.cancel()
+        if news:
+            news.cancel()
         await runner.stop()
         await runner.telegram.aclose()
 
@@ -243,6 +246,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """How often past ORB trades reached each profit level (in R), per symbol."""
         from tradingbot import levels
         return levels.table(runner.level_stats)
+
+    @app.get("/api/news")
+    def news_feed(limit: int = 40) -> dict[str, Any]:
+        """Market headlines the news agent judged relevant to the indices, newest first."""
+        if not runner.news:
+            return {"status": None, "items": []}
+        return {"status": runner.news.status(), "items": runner.news.store.recent(limit)}
+
+    @app.post("/api/news/brake")
+    async def news_brake(on: bool) -> dict[str, Any]:
+        """Turn the news brake (pause new entries after a fresh high-impact headline) on or off."""
+        if not runner.news:
+            raise HTTPException(409, "news agent is disabled in settings")
+        runner.news.brake = on
+        await runner.publish({"type": "news", "data": {"items": [], "status": runner.news.status()}})
+        return runner.news.status()
 
     @app.post("/api/live/start")
     async def live_start(body: LiveStartBody) -> dict[str, Any]:

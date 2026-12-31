@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from tradingbot import events
 from tradingbot.backtest import metrics
 from tradingbot.backtest.fills import check_exit
 from tradingbot.config import Settings
@@ -143,6 +144,8 @@ def run(settings: Settings, strategy: Strategy, frames: dict[str, pd.DataFrame],
                     skip("signal expired overnight")
                 elif check_exit(sig.side, sig.stop, sig.target, o, o, o) is not None:
                     skip("gapped past stop or target")
+                elif settings.session.skip_events and events.skip_reason(ts.date()):
+                    skip("scheduled event day")
                 else:
                     pos = open_position(sig, ts, float(o), settings, request.instrument,
                                         option_mode=request.option_mode, iv=iv_at(sym, i))

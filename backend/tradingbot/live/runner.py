@@ -16,11 +16,12 @@ from typing import Any, Literal
 
 import pandas as pd
 
-from tradingbot import levels, paper
+from tradingbot import events, levels, paper
 from tradingbot.backtest.fills import check_exit
 from tradingbot.config import Settings
 from tradingbot.data.live import Candle, KiteFeed, ReplayFeed
 from tradingbot.journal import Journal
+from tradingbot.news.agent import Headline, NewsAgent, as_dicts
 from tradingbot.options.mapper import OptionLeg, OptionTrade
 from tradingbot.positions import Position, open_position
 from tradingbot.risk import RiskManager
@@ -59,6 +60,18 @@ class LiveRunner:
         self._quotes: Any = None
         self._closing: set[int] = set()
         self.level_stats: dict[str, Any] | None = None
+        n = settings.news
+        self.news = NewsAgent(settings.data_path, n.poll_s, n.brake, n.brake_minutes,
+                              use_claude=n.use_claude) if n.enabled else None
+
+    async def on_news(self, new: list[Headline]) -> None:
+        shown = [h for h in new if h.relevant]
+        if shown:
+            await self.publish({"type": "news", "data": {"items": as_dicts(shown), "status": self.news.status()
+                                                         if self.news else None}})
+        for h in shown:
+            if h.impact == "high":
+                await self.telegram.send(f"📰 High-impact news ({h.direction}): {h.title}")
 
     async def load_levels(self) -> None:
         """Historical level-hit stats (built once from the backtest, then cached on disk)."""
@@ -271,6 +284,12 @@ class LiveRunner:
             prepared = strategy.prepare(df)
             signal = strategy.check(prepared, len(prepared) - 1, sym)
             if signal is None:
+                continue
+            why_not = events.skip_reason(candle.start.date()) if self.settings.session.skip_events else None
+            if not why_not and self.news and (headline := self.news.braking()):
+                why_not = f"news brake: paused after \"{headline}\""
+            if why_not:
+                await self.publish({"type": "skipped", "data": {**signal.to_dict(), "why": why_not}})
                 continue
             ts = candle.start + pd.Timedelta(minutes=self.settings.candle_interval)
             spot = self.last_price.get(sym, {}).get("price") or signal.entry

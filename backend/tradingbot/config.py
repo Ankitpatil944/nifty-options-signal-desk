@@ -28,8 +28,9 @@ class SessionConfig(BaseModel):
     entry_start: time
     entry_end: time
     square_off: time
+    skip_events: bool = True   # no new entries on config/events.yaml `skip` days (RBI policy, Budget)
 
-    @field_validator("*", mode="before")
+    @field_validator("market_open", "market_close", "entry_start", "entry_end", "square_off", mode="before")
     @classmethod
     def _parse(cls, value: Any) -> time:
         return _parse_time(value)
@@ -115,6 +116,18 @@ class ExitConfig(BaseModel):
     lock: float = 0.5
 
 
+class NewsConfig(BaseModel):
+    """News agent (tradingbot/news/agent.py). It always reads and records headlines; `brake` decides
+    whether a fresh high-impact headline pauses new entries for `brake_minutes`. Off by default
+    until the recorded headlines show it helps."""
+
+    enabled: bool = True
+    poll_s: float = 120
+    brake: bool = False
+    brake_minutes: int = 30
+    use_claude: bool = True
+
+
 class OptionsConfig(BaseModel):
     mode: Literal["buy", "sell"]
     buy_moneyness: int
@@ -154,6 +167,7 @@ class Settings(BaseModel):
     risk: RiskConfig
     options: OptionsConfig
     exits: ExitConfig = Field(default_factory=ExitConfig)
+    news: NewsConfig = Field(default_factory=NewsConfig)
     strategies: dict[str, StrategyConfig]
     telegram: TelegramConfig
     api: ApiConfig

@@ -76,3 +76,14 @@ def test_sizing_applies_stop_loss_margin() -> None:
     # Budget 6,000. A lot estimated at 5,000 would fit raw, but 5,000 x 1.3 = 6,500 does not.
     assert not rm.evaluate(date(2026, 12, 31), 5000).allowed
     assert rm.evaluate(date(2026, 12, 31), 2000).lots == 2   # 6,000 / 2,600
+
+
+def test_event_calendar_skips_rbi_and_budget_days_only() -> None:
+    from datetime import date
+
+    from tradingbot.events import skip_reason
+
+    assert "RBI" in (skip_reason(date(2026, 12, 4)) or "")      # RBI policy decision
+    assert "Budget" in (skip_reason(date(2024, 7, 23)) or "")   # Union Budget
+    assert skip_reason(date(2024, 6, 4)) is None                # election results: keep trading
+    assert skip_reason(date(2026, 12, 31)) is None

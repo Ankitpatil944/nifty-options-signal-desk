@@ -10,6 +10,8 @@ import type {
   SignalRow,
   WalkForwardResult,
   LevelTable,
+  NewsItem,
+  NewsStatus,
 } from "./types";
 
 export class ApiError extends Error {}
@@ -46,6 +48,8 @@ export const api = {
   journalStats: () => call<JournalStats>("/api/journal/stats"),
   paper: () => call<PaperSnapshot>("/api/paper"),
   levels: () => call<LevelTable>("/api/levels"),
+  news: () => call<{ status: NewsStatus | null; items: NewsItem[] }>("/api/news"),
+  newsBrake: (on: boolean) => post<NewsStatus>(`/api/news/brake?on=${on}`),
   closePosition: (id: number) => post<unknown>(`/api/paper/positions/${id}/close`),
   backtest: (req: Omit<BacktestRequest, "start" | "end"> & { start?: string; end?: string }) =>
     post<BacktestResult>("/api/backtests", req),

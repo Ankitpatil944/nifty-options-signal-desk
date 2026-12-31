@@ -3,13 +3,13 @@ import { Play, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, inr, num, time } from "../api";
 import { C, EquityLine, TvChart, type MarkerSpec, type PriceLineSpec } from "../components/TvChart";
-import type { Candle, LevelTable, Meta, PaperOrder, PaperPosition, SignalRow } from "../types";
+import type { Candle, LevelTable, Meta, NewsItem, NewsStatus, PaperOrder, PaperPosition, SignalRow } from "../types";
 import type { LiveState, LogEntry } from "../useLive";
 
 const NAMES: Record<string, string> = { NIFTY: "NIFTY 50", BANKNIFTY: "NIFTY BANK" };
 const INTERVALS = [5, 15, 60] as const;
 const EXIT: Record<string, string> = { TARGET: "Target", STOP: "Stop loss", TIME: "Time exit", MANUAL: "Closed by you", TRAIL: "Profit lock", UNTRACKED: "Untracked", ENTRY: "Entry" };
-type Tab = "positions" | "orders" | "trades" | "equity" | "activity";
+type Tab = "positions" | "orders" | "trades" | "equity" | "activity" | "news";
 
 const bare = (contract: string) => contract.replace(/^(BUY|SELL) /, "");
 const legSymbol = (r: SignalRow) => (r.option?.legs?.[0] as { tradingsymbol?: string } | undefined)?.tradingsymbol ?? bare(r.contract);
@@ -106,6 +106,28 @@ export function Terminal({ meta, live }: { meta: Meta; live: LiveState }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [levelTable, setLevelTable] = useState<LevelTable | null>(null);
+  const [news, setNews] = useState<{ status: NewsStatus | null; items: NewsItem[] }>({ status: null, items: [] });
+
+  // Headlines refresh every minute (the agent itself polls the feeds every 2 minutes).
+  useEffect(() => {
+    let off = false;
+    const load = () => api.news().then((n) => !off && setNews(n)).catch(() => undefined);
+    load();
+    const t = window.setInterval(load, 60_000);
+    return () => {
+      off = true;
+      window.clearInterval(t);
+    };
+  }, []);
+  const toggleBrake = async () => {
+    if (!news.status) return;
+    try {
+      const status = await api.newsBrake(!news.status.brake);
+      setNews((n) => ({ ...n, status }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   // Historical level stats are built once on the server (about 30s the first time); poll until ready.
   useEffect(() => {
@@ -239,6 +261,7 @@ export function Terminal({ meta, live }: { meta: Meta; live: LiveState }) {
     { id: "trades", label: "Closed trades", count: closed.length },
     { id: "equity", label: "Equity" },
     { id: "activity", label: "Activity", count: log.length },
+    { id: "news", label: "News", count: news.items.filter((n) => n.impact === "high").length },
   ];
 
   return (
@@ -336,6 +359,7 @@ export function Terminal({ meta, live }: { meta: Meta; live: LiveState }) {
                 </div>
               )}
               {tab === "activity" && <Activity rows={log} />}
+              {tab === "news" && <News items={news.items} status={news.status} onToggle={toggleBrake} />}
             </div>
           </div>
         </section>
@@ -701,6 +725,51 @@ function Closed({ rows }: { rows: SignalRow[] }) {
         ))}
       </tbody>
     </table>
+  );
+}
+
+function News({ items, status, onToggle }: { items: NewsItem[]; status: NewsStatus | null; onToggle: () => void }) {
+  if (!status) return <Empty text="News agent is off (news.enabled in settings.yaml)." />;
+  const ago = (iso: string) => {
+    const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
+    return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
+  };
+  return (
+    <div className="news">
+      <div className="news-bar">
+        <span className="faint">
+          Read by {status.reader === "claude" ? `Claude (${status.model})` : "keywords"} · {status.feeds.length} feeds
+          {status.last_poll ? ` · checked ${ago(status.last_poll)} ago` : ""}
+          {Object.keys(status.feed_errors).length ? ` · ${Object.keys(status.feed_errors).length} feed down` : ""}
+        </span>
+        {status.braking && <span className="news-braking">Paused: {status.braking}</span>}
+        <label className="news-switch" title={`Pause new entries for ${status.brake_minutes} min after a fresh high-impact headline`}>
+          <input type="checkbox" checked={status.brake} onChange={onToggle} />
+          <span>News brake {status.brake ? "on" : "off"}</span>
+        </label>
+      </div>
+      {status.reader === "keywords" && status.claude_error && (
+        <p className="news-note">Claude isn't connected, so headlines are judged by keywords (cautious, but cruder). Sign in with `ant auth login` to switch.</p>
+      )}
+      {!items.length ? (
+        <Empty text="No market-moving headlines yet." />
+      ) : (
+        <ul className="news-list">
+          {items.map((n) => (
+            <li key={n.id} className={`imp-${n.impact}`}>
+              <span className={`news-imp ${n.impact}`}>{n.impact}</span>
+              <span className={`news-dir ${n.direction}`}>{n.direction === "bullish" ? "▲" : n.direction === "bearish" ? "▼" : "•"}</span>
+              <a href={n.url} target="_blank" rel="noreferrer" title={n.reason}>
+                {n.title}
+              </a>
+              <span className="faint news-meta">
+                {n.source} · {ago(n.published)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
