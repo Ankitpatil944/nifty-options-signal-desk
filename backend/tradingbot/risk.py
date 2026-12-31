@@ -56,6 +56,8 @@ class RiskManager:
             return Decision(False, reason="paused")
         if self.realised_today <= -self.daily_loss_limit:
             return Decision(False, reason="daily loss limit reached")
+        if self.cfg.max_drawdown_pct and self.equity <= self.cfg.capital * (1 - self.cfg.max_drawdown_pct / 100):
+            return Decision(False, reason=f"account is down {self.cfg.max_drawdown_pct:.0f}%: trading stopped")
         if self.trades_today >= self.cfg.max_trades_per_day:
             return Decision(False, reason="max trades for the day")
         if self.open_positions >= self.cfg.max_open_positions:

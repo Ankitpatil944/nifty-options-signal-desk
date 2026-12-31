@@ -91,6 +91,25 @@ class RiskConfig(BaseModel):
     max_trades_per_day: int
     max_open_positions: int
     max_lots: int
+    max_drawdown_pct: float | None = None   # stop new trades once the account is down this much
+
+
+class ExitConfig(BaseModel):
+    """Profit protection: how far the stop follows a trade that has moved in its favour.
+
+    All distances are in R, the trade's initial risk in index points (entry to initial stop).
+      none:      the stop never moves (the original strategy)
+      breakeven: once up `trigger_r`, move the stop to the entry price
+      trail:     once up `trigger_r`, keep the stop `trail_r` behind the best price reached
+      lock:      once up `trigger_r`, keep at least `lock` of the best open move
+    The stop only ever tightens. Backtests move it at each bar's close using that bar's high/low;
+    live paper trading moves it on every tick.
+    """
+
+    protect: Literal["none", "breakeven", "trail", "lock"] = "none"
+    trigger_r: float = 0.5
+    trail_r: float = 1.0
+    lock: float = 0.5
 
 
 class OptionsConfig(BaseModel):
@@ -131,6 +150,7 @@ class Settings(BaseModel):
     costs: CostConfig
     risk: RiskConfig
     options: OptionsConfig
+    exits: ExitConfig = Field(default_factory=ExitConfig)
     strategies: dict[str, StrategyConfig]
     telegram: TelegramConfig
     api: ApiConfig

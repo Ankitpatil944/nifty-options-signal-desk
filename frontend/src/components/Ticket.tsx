@@ -14,6 +14,8 @@ const STATUS_LABEL: Record<SignalRow["status"], string> = {
   TARGET: "Target hit",
   STOP: "Stopped out",
   TIME: "Closed at square-off",
+  MANUAL: "Closed by you",
+  TRAIL: "Profit lock hit",
   UNTRACKED: "Not tracked",
 };
 

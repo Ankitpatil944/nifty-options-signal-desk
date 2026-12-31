@@ -130,7 +130,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):  # type: ignore[no-untyped-def]
+        loading = asyncio.create_task(runner.load_levels())
         yield
+        loading.cancel()
         await runner.stop()
         await runner.telegram.aclose()
 
@@ -227,6 +229,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def paper_account() -> dict[str, Any]:
         """Paper account: balance, open positions marked to market, today's order book and equity curve."""
         return runner.paper_snapshot(full=True)
+
+    @app.post("/api/paper/positions/{sid}/close")
+    async def paper_close(sid: int) -> dict[str, Any]:
+        """Book a paper position now at the live option price."""
+        try:
+            return await runner.close_manual(sid)
+        except KeyError as exc:
+            raise HTTPException(404, f"no open position {sid}") from exc
+
+    @app.get("/api/levels")
+    def level_table() -> dict[str, Any]:
+        """How often past ORB trades reached each profit level (in R), per symbol."""
+        from tradingbot import levels
+        return levels.table(runner.level_stats)
 
     @app.post("/api/live/start")
     async def live_start(body: LiveStartBody) -> dict[str, Any]:

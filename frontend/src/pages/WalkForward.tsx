@@ -132,7 +132,7 @@ export function WalkForward({ meta }: { meta: Meta }) {
         ) : (
           <Panel>
             <div className="empty">
-              <Route size={28} color="#5b6580" />
+              <Route size={28} color="#5d606b" />
               <h3>No walk-forward runs yet</h3>
               <p>Run one to see how a strategy holds up on data it was never tuned on.</p>
             </div>

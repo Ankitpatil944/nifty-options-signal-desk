@@ -105,12 +105,17 @@ def run(settings: Settings, strategy: Strategy, frames: dict[str, pd.DataFrame],
         cost = pos.costs(settings, exit_prices)
         net = gross - cost.total
         planned_risk = pos.loss_per_lot_at_stop() * pos.lots
+        sign = pos.signal.side.sign
+        r_pts = abs(pos.entry_spot - (pos.initial_stop if pos.initial_stop is not None else pos.signal.stop))
+        best = pos.signal.target if reason == "TARGET" else pos.best
+        mfe_r = max(0.0, (best - pos.entry_spot) * sign / r_pts) if best is not None and r_pts > 0 else 0.0
         risk.on_close(net)
         trades.append({
             "symbol": sym, "strategy": strategy.name, "side": str(pos.signal.side),
             "signal_ts": pos.signal.ts, "entry_ts": pos.entry_ts, "exit_ts": ts,
             "entry_spot": round(pos.entry_spot, 2), "exit_spot": round(spot, 2),
-            "stop": pos.signal.stop, "target": pos.signal.target, "exit_reason": reason,
+            "stop": pos.initial_stop if pos.initial_stop is not None else pos.signal.stop,
+            "final_stop": pos.signal.stop, "target": pos.signal.target, "exit_reason": pos.exit_reason(reason),
             "instrument": pos.instrument,
             "structure": pos.option.structure if pos.option else "future",
             "contract": pos.option.describe() if pos.option else f"{sym} FUT",
@@ -118,6 +123,7 @@ def run(settings: Settings, strategy: Strategy, frames: dict[str, pd.DataFrame],
             "entry_value": round(pos.entry_value, 2), "exit_value": round(exit_value, 2),
             "gross_pnl": round(gross, 2), "costs": round(cost.total, 2), "net_pnl": round(net, 2),
             "r_multiple": round(net / planned_risk, 2) if planned_risk > 0 else None,
+            "mfe_r": round(mfe_r, 3),
             "reason": pos.signal.reason, "confidence": pos.signal.confidence,
         })
         open_pos[sym] = None
@@ -156,6 +162,9 @@ def run(settings: Settings, strategy: Strategy, frames: dict[str, pd.DataFrame],
                     hit = check_exit(pos.signal.side, pos.signal.stop, pos.signal.target, o, h, low)
                     if hit:
                         close(sym, pos, ts, hit[1], hit[0], iv_at(sym, i))
+                    else:
+                        # This bar's range can only move the stop for later bars (no look-ahead).
+                        pos.protect(h, low, settings.exits)
 
             if (open_pos[sym] is None and candidate[sym][i] and _in_window(t, s.entry_start, s.entry_end)):
                 signal = strategy.check(df, i, sym)

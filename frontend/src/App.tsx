@@ -1,19 +1,20 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { Activity, BookOpen, Briefcase, FlaskConical, Route } from "lucide-react";
+import { Activity, BookOpen, CandlestickChart, FlaskConical, Route } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { BacktestLab } from "./pages/BacktestLab";
 import { Journal } from "./pages/Journal";
 import { LiveDesk } from "./pages/LiveDesk";
-import { PaperDesk } from "./pages/PaperDesk";
+import { Terminal } from "./pages/Terminal";
+import "./terminal.css";
 import { WalkForward } from "./pages/WalkForward";
 import type { Meta } from "./types";
 import { useLive } from "./useLive";
 
-type Page = "paper" | "live" | "lab" | "walk" | "journal";
+type Page = "trade" | "live" | "lab" | "walk" | "journal";
 
 const NAV: { id: Page; label: string; icon: typeof Activity }[] = [
-  { id: "paper", label: "Paper trading", icon: Briefcase },
+  { id: "trade", label: "Trade", icon: CandlestickChart },
   { id: "live", label: "Signals", icon: Activity },
   { id: "lab", label: "Backtest lab", icon: FlaskConical },
   { id: "walk", label: "Walk-forward", icon: Route },
@@ -22,7 +23,7 @@ const NAV: { id: Page; label: string; icon: typeof Activity }[] = [
 
 function initialPage(): Page {
   const hash = location.hash.slice(1) as Page;
-  return NAV.some((n) => n.id === hash) ? hash : "paper";
+  return NAV.some((n) => n.id === hash) ? hash : "trade";
 }
 
 export function App() {
@@ -79,7 +80,7 @@ export function App() {
         </div>
       </aside>
 
-      <main className="main">
+      <main className={`main ${page === "trade" ? "flush" : ""}`}>
         {error && !meta && (
           <div className="empty" style={{ minHeight: "60vh" }}>
             <h3>Can't reach the backend</h3>
@@ -96,7 +97,7 @@ export function App() {
               exit={{ opacity: 0.4 }}
               transition={{ duration: 0.18, ease: "easeOut" }}
             >
-              {page === "paper" && <PaperDesk meta={meta} live={live} />}
+              {page === "trade" && <Terminal meta={meta} live={live} />}
               {page === "live" && <LiveDesk meta={meta} live={live} />}
               {page === "lab" && <BacktestLab meta={meta} />}
               {page === "walk" && <WalkForward meta={meta} />}

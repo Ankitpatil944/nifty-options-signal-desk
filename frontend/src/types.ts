@@ -90,7 +90,7 @@ export interface SignalRow {
   value_at_stop: number;
   value_at_target: number;
   option: { legs: OptionLeg[]; max_loss_per_unit: number; iv: number } | null;
-  status: "OPEN" | "TARGET" | "STOP" | "TIME" | "UNTRACKED";
+  status: "OPEN" | "TARGET" | "STOP" | "TIME" | "MANUAL" | "TRAIL" | "UNTRACKED";
   exit_at: string | null;
   exit_spot: number | null;
   exit_value: number | null;
@@ -271,8 +271,26 @@ export interface PaperLeg {
   ltp: number;
 }
 
+export interface ProfitLevel {
+  r: number;
+  index: number;
+  option: number;
+  pnl: number;
+  reached: boolean;
+  chance: number | null;
+}
+
+export interface LevelTable {
+  ready: boolean;
+  first?: string;
+  last?: string;
+  symbols?: Record<string, { n: number; levels: { r: number; chance: number | null }[] }>;
+}
+
 export interface PaperPosition {
   id: number;
+  levels?: ProfitLevel[];
+  initial_stop?: number;
   symbol: string;
   side: Side;
   strategy: string;
@@ -307,7 +325,7 @@ export interface PaperOrder {
   action: "BUY" | "SELL";
   qty: number;
   price: number | null;
-  kind: "ENTRY" | "TARGET" | "STOP" | "TIME" | "UNTRACKED";
+  kind: "ENTRY" | "TARGET" | "STOP" | "TIME" | "MANUAL" | "TRAIL" | "UNTRACKED";
   priced_by: "market" | "model" | null;
 }
 

@@ -9,6 +9,8 @@ const STATUS: Record<SignalRow["status"], string> = {
   TARGET: "Target",
   STOP: "Stop",
   TIME: "Square-off",
+  MANUAL: "Closed by you",
+  TRAIL: "Profit lock",
   UNTRACKED: "Not tracked",
 };
 
@@ -84,7 +86,7 @@ export function Journal({ refreshKey }: { refreshKey: number }) {
       <Panel title="Suggestions" aside={stats ? `${stats.closed} closed, net ${inr(stats.net_pnl, { sign: true })}` : undefined}>
         {rows.length === 0 ? (
           <div className="empty">
-            <BookOpen size={28} color="#5b6580" />
+            <BookOpen size={28} color="#5d606b" />
             <h3>The journal is empty</h3>
             <p>Start the bot from the live desk. Each suggestion is logged here with its outcome.</p>
           </div>

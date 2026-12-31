@@ -50,8 +50,12 @@ def login() -> None:
     url = kite.login_url(settings)
     typer.echo(f"Log in here (opening browser):\n  {url}")
     webbrowser.open(url)
-    token = typer.prompt("Paste the request_token from the redirect URL")
-    kite.complete_login(settings, token.strip())
+    raw = typer.prompt("Paste the whole redirect URL (or just the request_token)").strip()
+    # Accept the full address-bar URL: pull request_token out of it, ignoring other parameters.
+    from urllib.parse import parse_qs, urlparse
+
+    token = parse_qs(urlparse(raw).query).get("request_token", [raw])[0].split("&")[0].strip().strip("\"'")
+    kite.complete_login(settings, token)
     typer.echo("Kite session saved for today.")
 
 
@@ -90,6 +94,23 @@ def _import_csv(path: str, symbol: str, source: str, interval: int = 1) -> None:
     out = store.save(symbol, interval, df, source)
     span = f"{df.index.min().date()} to {df.index.max().date()}"
     typer.echo(f"{symbol}: {len(df):,} bars, {days:,} days, {span} -> {out}")
+
+
+@app.command()
+def bhavcopy(start: str = "2015-01-01", end: str | None = None, symbols: SymbolsOpt = None) -> None:
+    """Download NSE F&O bhavcopies (real daily option prices) into data/options_eod/. Resumable."""
+    from datetime import date
+
+    from tradingbot.data import bhavcopy as bc
+
+    settings = get_settings()
+    stop = date.fromisoformat(end) if end else date.today()
+    stats = bc.download(settings, date.fromisoformat(start), stop, _symbols(symbols))
+    typer.echo(f"{stats['fetched']} days fetched, {stats['missing']} weekdays without a file (holidays)")
+    for sym in _symbols(symbols):
+        df = bc.load(settings, sym)
+        if len(df):
+            typer.echo(f"{sym}: {len(df):,} rows, {df['date'].min():%Y-%m-%d} to {df['date'].max():%Y-%m-%d}")
 
 
 @app.command(name="import-csv")
@@ -177,18 +198,27 @@ def walkforward_cmd(strategy: str = "orb", symbols: SymbolsOpt = None, train_day
 
 CapitalOpt = Annotated[float | None, typer.Option(help="Override risk.capital (INR) for this run")]
 RiskOpt = Annotated[float | None, typer.Option(help="Override risk.risk_per_trade_pct for this run")]
+LossOpt = Annotated[float | None, typer.Option(help="Max total loss, % of capital (day and account)")]
 
 
-def _with_risk(capital: float | None, risk_pct: float | None) -> Settings:
+def _with_risk(capital: float | None, risk_pct: float | None, max_loss_pct: float | None = None) -> Settings:
     settings = get_settings()
-    if capital is None and risk_pct is None:
+    if capital is None and risk_pct is None and max_loss_pct is None:
         return settings
     settings = settings.model_copy(deep=True)
     if capital is not None:
         settings.risk.capital = capital
     if risk_pct is not None:
         settings.risk.risk_per_trade_pct = risk_pct
-    typer.echo(f"Capital INR {settings.risk.capital:,.0f}, risk {settings.risk.risk_per_trade_pct}% per trade")
+    if max_loss_pct is not None:
+        settings.risk.max_daily_loss_pct = max_loss_pct
+        settings.risk.max_drawdown_pct = max_loss_pct
+        # Open trades can all hit their stops at once, so together they must fit inside the limit.
+        cap = max_loss_pct / settings.risk.max_open_positions
+        settings.risk.risk_per_trade_pct = min(settings.risk.risk_per_trade_pct, cap)
+    r = settings.risk
+    typer.echo(f"Capital INR {r.capital:,.0f} | max loss per trade INR {r.capital * r.risk_per_trade_pct / 100:,.0f} "
+               f"| daily loss limit {r.max_daily_loss_pct}% | account stop {r.max_drawdown_pct or 0}%")
     return settings
 
 
@@ -218,13 +248,13 @@ def live(source: str = "replay", speed: float = 1.0, replay_days: int = 1,
 
 @app.command()
 def serve(host: str | None = None, port: int | None = None,
-          capital: CapitalOpt = None, risk_pct: RiskOpt = None) -> None:
+          capital: CapitalOpt = None, risk_pct: RiskOpt = None, max_loss_pct: LossOpt = None) -> None:
     """Start the API (and the built dashboard, if frontend/dist exists)."""
     import uvicorn
 
     from tradingbot.api import create_app
 
-    settings = _with_risk(capital, risk_pct)
+    settings = _with_risk(capital, risk_pct, max_loss_pct)
     uvicorn.run(create_app(settings), host=host or settings.api.host, port=port or settings.api.port)
 
 

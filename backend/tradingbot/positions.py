@@ -13,10 +13,11 @@ from typing import Literal
 import pandas as pd
 
 from tradingbot.backtest.costs import CostBreakdown, order_costs
-from tradingbot.config import Settings
+from tradingbot.backtest.fills import protected_stop
+from tradingbot.config import ExitConfig, Settings
 from tradingbot.options import mapper, pricing
 from tradingbot.options.expiry import years_to_expiry
-from tradingbot.strategies.base import Signal
+from tradingbot.strategies.base import Side, Signal
 
 InstrumentKind = Literal["futures", "options"]
 
@@ -31,6 +32,27 @@ class Position:
     option: mapper.OptionTrade | None = None
     lots: int = 0
     leg_entry_prices: list[float] = field(default_factory=list)
+    initial_stop: float | None = None     # the strategy's stop; signal.stop may tighten from here
+    best: float | None = None             # best index price reached since entry
+
+    def protect(self, high: float, low: float, rule: ExitConfig) -> bool:
+        """Fold a new high/low into the best price and tighten the stop. True if the stop moved."""
+        sig = self.signal
+        if self.initial_stop is None:
+            self.initial_stop = sig.stop
+        long = sig.side is Side.LONG
+        fav = high if long else low
+        self.best = fav if self.best is None else (max(self.best, fav) if long else min(self.best, fav))
+        new = protected_stop(sig.side, self.entry_spot, self.initial_stop, sig.stop, self.best, rule)
+        if new == sig.stop:
+            return False
+        sig.stop = round(new, 2)
+        return True
+
+    def exit_reason(self, reason: str) -> str:
+        """A stop hit after the stop was moved is a profit-protection exit, reported as TRAIL."""
+        moved = self.initial_stop is not None and self.signal.stop != self.initial_stop
+        return "TRAIL" if reason == "STOP" and moved else reason
 
     @property
     def qty(self) -> int:

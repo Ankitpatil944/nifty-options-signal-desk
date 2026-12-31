@@ -8,6 +8,13 @@ export interface Notice {
   text: string;
 }
 
+export interface LogEntry {
+  id: number;
+  ts: string;
+  tone: "info" | "long" | "short" | "warn";
+  text: string;
+}
+
 export interface LiveState {
   connected: boolean;
   status: LiveStatus | null;
@@ -19,6 +26,7 @@ export interface LiveState {
   freshIds: Set<number>;
   paper: PaperSnapshot | null;
   refreshPaper: () => void;
+  log: LogEntry[];
 }
 
 const MAX_CANDLES = 400;
@@ -36,6 +44,12 @@ export function useLive(symbols: string[]): LiveState {
   // Ticks can arrive many times a second; buffer them and repaint prices at a steady rate.
   const pendingTicks = useRef<Record<string, Price>>({});
   const [paper, setPaper] = useState<PaperSnapshot | null>(null);
+  const [log, setLog] = useState<LogEntry[]>([]);
+  const logId = useRef(0);
+  const addLog = useCallback((tone: LogEntry["tone"], text: string) => {
+    const entry = { id: ++logId.current, ts: new Date().toISOString(), tone, text };
+    setLog((l) => [entry, ...l].slice(0, 200));
+  }, []);
 
   const refreshPaper = useCallback(() => {
     api.paper().then(setPaper).catch(() => undefined);
@@ -93,7 +107,12 @@ export function useLive(symbols: string[]): LiveState {
         const event = JSON.parse(msg.data) as LiveEvent;
         switch (event.type) {
           case "status":
-            setStatus(event.data);
+            setStatus((prev) => {
+              if (prev && prev.running !== event.data.running) {
+                addLog("info", event.data.running ? `Bot started on ${event.data.source === "kite" ? "Kite live data" : "replay"}` : "Bot stopped");
+              }
+              return event.data;
+            });
             if (!event.data.running) refreshPaper();
             if (Object.keys(event.data.prices).length) setPrices(event.data.prices);
             break;
@@ -110,11 +129,15 @@ export function useLive(symbols: string[]): LiveState {
             break;
           }
           case "signal":
+            addLog(event.data.side === "LONG" ? "long" : "short",
+              `Bought ${event.data.contract.replace(/^(BUY|SELL) /, "")} x${event.data.qty} at ${event.data.entry_value.toFixed(2)} (${event.data.reason})`);
             freshIds.current.add(event.data.id);
             setSignals((s) => [event.data, ...s]);
             refreshPaper();
             break;
           case "signal_closed":
+            addLog((event.data.pnl ?? 0) >= 0 ? "long" : "short",
+              `Closed ${event.data.symbol} ${event.data.side.toLowerCase()} (${event.data.status.toLowerCase()}): P&L ${(event.data.pnl ?? 0).toFixed(0)}`);
             setSignals((s) => s.map((row) => (row.id === event.data.id ? event.data : row)));
             refreshPaper();
             break;
@@ -132,9 +155,11 @@ export function useLive(symbols: string[]): LiveState {
             break;
           }
           case "skipped":
+            addLog("warn", `${event.data.symbol} ${event.data.side.toLowerCase()} signal skipped: ${event.data.why}`);
             notify("info", `${event.data.symbol} ${event.data.side.toLowerCase()} skipped: ${event.data.why}`);
             break;
           case "error":
+            addLog("warn", event.data.message);
             notify("warn", event.data.message);
             break;
         }
@@ -147,7 +172,7 @@ export function useLive(symbols: string[]): LiveState {
       window.clearTimeout(timer);
       ws?.close();
     };
-  }, [notify, refreshPaper]);
+  }, [notify, refreshPaper, addLog]);
 
-  return { connected, status, prices, candles, signals, notices, refreshCandles, freshIds: freshIds.current, paper, refreshPaper };
+  return { connected, status, prices, candles, signals, notices, refreshCandles, freshIds: freshIds.current, paper, refreshPaper, log };
 }

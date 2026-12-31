@@ -49,7 +49,7 @@ export function LiveDesk({ meta, live }: { meta: Meta; live: LiveState }) {
     <>
       <header className="page-head">
         <div>
-          <h1>Live desk</h1>
+          <h1>Signals</h1>
           <p>
             {running
               ? `Watching ${status?.symbols.join(" and ")} on ${status?.source === "kite" ? "the Kite feed" : "replayed history"}. Suggestions go to Telegram as they appear.`
@@ -141,7 +141,7 @@ export function LiveDesk({ meta, live }: { meta: Meta; live: LiveState }) {
           {signals.length === 0 && (
             <Panel>
               <div className="empty">
-                <Radio size={28} color="#5b6580" />
+                <Radio size={28} color="#5d606b" />
                 <h3>No suggestions yet</h3>
                 <p>When a strategy's conditions line up inside the entry window, a ticket appears here and on Telegram.</p>
               </div>

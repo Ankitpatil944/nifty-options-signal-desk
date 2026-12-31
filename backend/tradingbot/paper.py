@@ -59,6 +59,7 @@ def position_view(sid: int, pos: Position, mark: Mark | None, symbols: list[str 
         "invested": cash, "opened_at": pos.entry_ts.isoformat(),
         "entry_spot": round(pos.entry_spot, 2), "spot": round(spot, 2),
         "stop": round(sig.stop, 2), "target": round(sig.target, 2),
+        "initial_stop": round(pos.initial_stop if pos.initial_stop is not None else sig.stop, 2),
         # Where the index sits between stop (0) and target (1), for the progress bar.
         "progress": round((spot - sig.stop) / span, 4) if span else None,
         "entry_progress": round((pos.entry_spot - sig.stop) / span, 4) if span else None,

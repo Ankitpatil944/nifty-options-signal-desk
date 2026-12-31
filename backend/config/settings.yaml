@@ -27,7 +27,10 @@ instruments:
     expiry: weekly              # weekly | monthly
     expiry_weekday: 1           # 0=Mon ... 1=Tue
     iv: 0.13                    # annualised IV used when neither a live quote nor India VIX is available
-    vix_multiplier: 1.0         # backtests price NIFTY options at India VIX x this
+    # Calibrated 2026-12-31 against 33.8k real NSE closing prices (bhavcopy 2015-2026, nearest expiry,
+    # ATM +/-1): real NIFTY option IV is about 0.90x VIX (CE 0.89, PE 0.94). At 1.0 the model overpriced
+    # NIFTY options by a median 5-15% every year.
+    vix_multiplier: 0.91        # backtests price NIFTY options at India VIX x this
     slippage_points: 1.0
     # Past expiry rules, so old backtests price time value correctly (approximate dates).
     expiry_history:
@@ -43,7 +46,7 @@ instruments:
     expiry: monthly
     expiry_weekday: 1
     iv: 0.15
-    vix_multiplier: 1.15        # BANKNIFTY options usually trade at a premium to VIX
+    vix_multiplier: 1.19        # real BANKNIFTY option IV is about 1.19x VIX (bhavcopy 2015-2026)
     slippage_points: 3.0
     expiry_history:
       - {since: 2000-01-01, expiry: monthly, weekday: 3}
@@ -77,6 +80,17 @@ risk:
   max_open_positions: 2
   max_lots: 10
 
+# Profit protection: once the index has moved `trigger_r` x the initial risk in our favour, the stop
+# moves so the trade keeps at least `lock` of its best move. It only ever tightens.
+# ORB, 11 years, 1 lot (2015-2026): no protection +7.5L, max DD -1.93L; lock 30% @0.75R +7.1L,
+# DD -1.55L, last 3 years +1.76L vs +1.18L. Tighter rules (lock 50% @0.5R: +3.1L) cut the big
+# all-day trend wins that carry this strategy. Options: none | breakeven | trail | lock.
+exits:
+  protect: lock
+  trigger_r: 0.75
+  trail_r: 1.0
+  lock: 0.3
+
 # How a directional index signal is expressed as a trade.
 #   buy:  LONG -> buy CE, SHORT -> buy PE
 #   sell: LONG -> bull put credit spread, SHORT -> bear call credit spread (defined risk)
@@ -93,7 +107,13 @@ strategies:
   # 45 / 3.0 sits in the middle of that plateau. EMA trend and VWAP reversion lost every year.
   orb:
     enabled: true
-    params: {range_minutes: 45, rr: 3.0, stop_buffer_pct: 0.0005, max_range_pct: 0.008}
+    # 2026-12-09, with the profit lock on (1 lot, 11 years): 15 min +5.6L PF 1.10 DD -1.69L;
+    # 30 min +7.4L PF 1.17 DD -1.50L, 2 losing years, last 3 years +2.68L; 45 min +7.1L PF 1.20
+    # DD -1.55L, last 3 years +1.77L. 30 min trades from 09:45 and held up better recently.
+    # 2026-12-31: dropping the 0.8% range-width filter (max_range_pct 1.0 = off) nearly doubled
+    # 11-year profit (+13.8L vs +7.1L at 1 lot, DD -1.73L vs -1.50L); it also held ex-2020
+    # (+10.8L vs +7.0L) and over the last 3 years (+3.8L vs +2.6L).
+    params: {range_minutes: 30, rr: 3.0, stop_buffer_pct: 0.0005, max_range_pct: 1.0}
   ema_trend:
     enabled: false
     params: {fast: 9, slow: 21, atr_period: 14, atr_stop: 1.5, rr: 2.0}

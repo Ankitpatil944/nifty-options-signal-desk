@@ -45,6 +45,8 @@ CREATE INDEX IF NOT EXISTS idx_signals_status ON signals(status);
 MIGRATIONS = {
     "exit_legs": "TEXT",      # JSON [{price, priced_by}] per leg at exit (paper fills)
     "charges": "REAL",        # estimated brokerage + taxes for the round trip
+    "initial_stop": "REAL",   # the strategy's stop when profit protection has moved `stop`
+    "best": "REAL",           # best index price reached while open
 }
 
 
@@ -78,6 +80,11 @@ class Journal:
             (status, exit_at, exit_spot, exit_value, pnl, json.dumps(exit_legs) if exit_legs else None,
              charges, signal_id),
         )
+        self.conn.commit()
+
+    def update_stop(self, signal_id: int, stop: float, initial_stop: float, best: float | None) -> None:
+        self.conn.execute("UPDATE signals SET stop=?, initial_stop=?, best=? WHERE id=?",
+                          (stop, initial_stop, best, signal_id))
         self.conn.commit()
 
     def on_day(self, day: str, source: str) -> list[dict[str, Any]]:

@@ -203,7 +203,7 @@ export function BacktestLab({ meta }: { meta: Meta }) {
           ) : (
             <Panel>
               <div className="empty">
-                <FlaskConical size={28} color="#5b6580" />
+                <FlaskConical size={28} color="#5d606b" />
                 <h3>Pick a strategy and run it</h3>
                 <p>Results show net of every charge, with the equity curve, drawdowns and each trade.</p>
               </div>
@@ -214,8 +214,11 @@ export function BacktestLab({ meta }: { meta: Meta }) {
   );
 }
 
-function Results({ result, capital }: { result: BacktestResult; capital: number }) {
+function Results({ result, capital: fallback }: { result: BacktestResult; capital: number }) {
   const m = result.metrics;
+  // The capital this run started with (final equity minus net P&L), not today's live setting.
+  const last = result.equity[result.equity.length - 1]?.equity;
+  const capital = last !== undefined && m.net_pnl !== undefined && m.net_pnl !== null ? Math.round(last - m.net_pnl) : fallback;
   const req = result.request;
   if (!m.trades) {
     return (

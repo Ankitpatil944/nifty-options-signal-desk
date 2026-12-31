@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 import pandas as pd
 
-from tradingbot import paper
+from tradingbot import levels, paper
 from tradingbot.backtest.fills import check_exit
 from tradingbot.config import Settings
 from tradingbot.data.live import Candle, KiteFeed, ReplayFeed
@@ -58,6 +58,11 @@ class LiveRunner:
         self._tasks: list[asyncio.Task[Any]] = []
         self._quotes: Any = None
         self._closing: set[int] = set()
+        self.level_stats: dict[str, Any] | None = None
+
+    async def load_levels(self) -> None:
+        """Historical level-hit stats (built once from the backtest, then cached on disk)."""
+        self.level_stats = await asyncio.to_thread(levels.load_or_build, self.settings)
 
     # ---- lifecycle -------------------------------------------------------------------------
 
@@ -120,7 +125,9 @@ class LiveRunner:
         for row in self.journal.open_signals():
             if row["source"] == source and row["created_at"].startswith(today) and row.get("option"):
                 try:
-                    self.open[row["id"]] = self._rebuild(row)
+                    pos = self.open[row["id"]] = self._rebuild(row)
+                    if pos.initial_stop is not None and pos.signal.stop != row["stop"]:
+                        self.journal.update_stop(row["id"], pos.signal.stop, pos.initial_stop, pos.best)
                     self.leg_symbols[row["id"]] = [leg.get("tradingsymbol") for leg in row["option"]["legs"]]
                     continue
                 except Exception:
@@ -143,8 +150,15 @@ class LiveRunner:
         sig = Signal(ts, row["symbol"], Side(row["side"]), row["entry"], row["stop"], row["target"],
                      row["strategy"], row["reason"] or "", row["confidence"] or 0.5)
         inst = self.settings.instruments[row["symbol"]]
-        return Position(sig, "options", ts, row["entry"], inst.lot_size, trade, row["lots"],
-                        [leg.premium for leg in legs])
+        pos = Position(sig, "options", ts, row["entry"], inst.lot_size, trade, row["lots"],
+                       [leg.premium for leg in legs], row.get("initial_stop") or row["stop"], row.get("best"))
+        # Catch up on the moves made while the bot was down, so protection picks up where it was.
+        hist = self.history.get(row["symbol"])
+        if hist is not None:
+            since = hist[hist.index >= ts]
+            if len(since):
+                pos.protect(float(since["high"].max()), float(since["low"].min()), self.settings.exits)
+        return pos
 
     # ---- events ----------------------------------------------------------------------------
 
@@ -186,6 +200,12 @@ class LiveRunner:
                 await self._close(sid, "TARGET", price, ts)
             elif ts.time() >= self.settings.session.square_off:
                 await self._close(sid, "TIME", price, ts)
+            elif pos.protect(price, price, self.settings.exits):
+                await self._stop_moved(sid, pos)
+
+    async def _stop_moved(self, sid: int, pos: Position) -> None:
+        self.journal.update_stop(sid, pos.signal.stop, pos.initial_stop or pos.signal.stop, pos.best)
+        await self.publish({"type": "stop_moved", "data": {"id": sid, "stop": pos.signal.stop}})
 
     async def _track(self, candle: Candle) -> None:
         """Candle-level backstop for the same rules (catches anything ticks missed, e.g. in replay)."""
@@ -198,6 +218,8 @@ class LiveRunner:
                 hit = ("TIME", candle.close)
             if hit is not None:
                 await self._close(sid, hit[0], hit[1], candle.start)
+            elif pos.protect(candle.high, candle.low, self.settings.exits):
+                await self._stop_moved(sid, pos)
 
     async def _close(self, sid: int, reason: str, spot: float, ts: pd.Timestamp) -> None:
         if sid in self._closing or sid not in self.open:
@@ -205,6 +227,7 @@ class LiveRunner:
         self._closing.add(sid)
         try:
             pos = self.open[sid]
+            reason = pos.exit_reason(reason)
             prices, priced_by = await self._leg_prices(sid, pos, spot, ts)
             exit_value = sum(leg.sign * px for leg, px in zip(pos.option.legs, prices, strict=True)) \
                 if pos.option else pos.value_at(spot, ts)
@@ -222,6 +245,17 @@ class LiveRunner:
             await self.telegram.send(format_close(row))
         finally:
             self._closing.discard(sid)
+
+    async def close_manual(self, sid: int) -> dict[str, Any]:
+        """Sell a paper position now, at the live option price (the dashboard's Close button)."""
+        pos = self.open.get(sid)
+        if pos is None:
+            raise KeyError(sid)
+        spot = self.last_price.get(pos.signal.symbol, {}).get("price") or pos.entry_spot
+        now = pd.Timestamp.now(tz=self.settings.timezone)
+        ts = now if self.source == "kite" else self._feed_time() or now
+        await self._close(sid, "MANUAL", float(spot), ts)
+        return self.journal.get(sid) or {}
 
     # ---- new suggestions -------------------------------------------------------------------
 
@@ -352,8 +386,16 @@ class LiveRunner:
         day = (self._feed_time() if self.source == "replay" else None) or pd.Timestamp.now(tz=self.settings.timezone)
         today = day.date().isoformat()
         rows = self.journal.on_day(today, source)
-        views = [paper.position_view(sid, pos, self.marks.get(sid), self.leg_symbols.get(sid) or [])
-                 for sid, pos in self.open.items()]
+        views = []
+        for sid, pos in self.open.items():
+            mark = self.marks.get(sid)
+            view = paper.position_view(sid, pos, mark, self.leg_symbols.get(sid) or [])
+            try:
+                view["levels"] = levels.for_position(pos, view["spot"], view["ltp"], day, self.level_stats)
+            except Exception:
+                log.exception("levels failed for %s", sid)
+                view["levels"] = []
+            views.append(view)
         out: dict[str, Any] = {
             "source": source, "day": today, "running": self.running,
             "account": paper.account(self.settings.risk.capital, self.journal.realised_before(today, source),
